@@ -7,11 +7,15 @@ import json
 import logging
 import os
 import re
+from typing import Literal, TypedDict
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from langgraph.config import get_stream_writer
+from langgraph.graph import END, START, StateGraph
+from langgraph.runtime import Runtime
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 from pydantic import BaseModel, Field
@@ -94,60 +98,33 @@ async def invoke(session, name, args):
 
 
 async def model(messages, tools):
-    model_id = os.getenv("GENIE_MODEL")
-    if not model_id:
-        raise ValueError("Configure GENIE_MODEL and GENIE_BASE_URL to enable chat.")
-    url = os.getenv("GENIE_BASE_URL", "https://api.openai.com/v1").rstrip("/")
-    headers = {}
-    if key := os.getenv("GENIE_API_KEY"):
-        headers["Authorization"] = f"Bearer {key}"
+    """Stream one Mastra model step without giving the sidecar commerce credentials."""
+    url = os.getenv("TWIGGY_MASTRA_URL", "http://127.0.0.1:8100").rstrip("/")
     async with httpx.AsyncClient(timeout=60) as client:
-        body = {"model": model_id, "messages": messages, "tools": tools,
-                "stream": True, "stream_options": {"include_usage": True}}
-        async with client.stream("POST", url + "/chat/completions", headers=headers, json=body) as response:
+        async with client.stream("POST", url + "/turn", json={"messages": messages, "tools": tools}) as response:
             response.raise_for_status()
-            calls = {}
-            parts = []
-            usage = None
             stream_prose = True
             async for line in response.aiter_lines():
-                if not line.startswith("data:"):
+                if not line.strip():
                     continue
-                packet = line[5:].strip()
-                if packet == "[DONE]":
-                    break
-                chunk = json.loads(packet)
-                if chunk.get("error"):
-                    raise ValueError("The model provider interrupted the response.")
-                if chunk.get("usage"):
-                    usage = chunk["usage"]
-                choices = chunk.get("choices", [])
-                if not choices:
-                    continue
-                delta = choices[0].get("delta", {})
-                if content := delta.get("content"):
-                    if not isinstance(content, str):
-                        content = json.dumps(content)
-                    parts.append(content)
-                    # Hold possible serialized data until the full reply can be classified.
-                    stream_prose = stream_prose and not any(mark in content for mark in "{[`")
-                    if stream_prose:
-                        yield "delta", content
-                for position, piece in enumerate(delta.get("tool_calls", [])):
-                    index = piece.get("index", position)
-                    call = calls.setdefault(index, {"type":"function","id":"",
-                        "function":{"name":"","arguments":""}})
-                    if piece.get("id"):
-                        call["id"] = piece["id"]
-                    if "extra_content" in piece:
-                        call["extra_content"] = piece["extra_content"]
-                    for key in ("name","arguments"):
-                        call["function"][key] += piece.get("function", {}).get(key) or ""
-            yield "usage", usage or {}
-            yield "answer", {"role":"assistant", "content":"".join(parts) or None,
-                             "tool_calls":list(calls.values())}
+                item = json.loads(line)
+                kind, data = item["type"], item["data"]
+                if kind == "error":
+                    if data.get("status") == 429:
+                        raise ModelRateLimited()
+                    raise RuntimeError("Mastra model call failed")
+                if kind == "delta":
+                    stream_prose = stream_prose and not any(mark in data for mark in "{[`")
+                    if not stream_prose:
+                        continue
+                yield kind, data
 
-async def run(session, state, message):
+
+class ModelRateLimited(RuntimeError):
+    pass
+
+
+async def handle_confirmation(session, state, message):
     previous, state.pending = state.pending, None
     normalized_message = " ".join(message.split())
     if BUDGET_MARKER.search(normalized_message) and BUDGET_ONLY.fullmatch(normalized_message):
@@ -194,67 +171,153 @@ async def run(session, state, message):
         state.history.append({"role":"assistant","content":reply})
         yield event("reply", reply)
         return
+
+
+class AgentTurn(TypedDict, total=False):
+    message: str
+    messages: list[dict]
+    tools: list[dict]
+    choices: list[dict]
+    steps: int
+    answer: dict
+    route: Literal["model", "tools", "done"]
+
+
+@dataclass
+class TurnContext:
+    session: ClientSession
+    conversation: Conversation
+
+
+async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
+    emit = get_stream_writer()
+    session = runtime.context.session
+    conversation = runtime.context.conversation
+    handled = False
+    async for item in handle_confirmation(session, conversation, turn["message"]):
+        emit(item)
+        handled = True
+    if handled:
+        return {"route": "done"}
+
     catalog = (await session.list_tools()).tools
-    functions = [{"type":"function","function":{"name":t.name,"description":t.description or t.name,
-                  "parameters":t.inputSchema}} for t in catalog if t.name != "place_order"]
-    allowed = {f["function"]["name"] for f in functions}
-    state.history.append({"role":"user","content":message})
-    messages = [{"role":"system","content":SYSTEM}, *state.history]
-    choices = []
-    for _ in range(10):
-        async for kind, payload in model(messages, functions):
-            if kind == "answer":
-                answer = payload
-            else:
-                yield event(kind, payload)
-        calls = answer.get("tool_calls") or []
-        if not calls:
-            reply = answer.get("content") or "Could you clarify your order?"
-            options = []
-            if not isinstance(reply, str) or STRUCTURED_REPLY.search(reply):
-                options = [{field: dish[field] for field in ("name", "price", "eta")} for dish in choices[:4]]
-                reply = ("Here are the matching dishes. Which would you like?"
-                         if options else "I couldn’t show any dishes for that request. What dish or cuisine should I look for?")
-            state.history.append({"role":"assistant","content":reply})
-            yield event("reply", reply)
-            if options:
-                yield event("options", options)
-            return
-        messages.append({k:v for k,v in answer.items() if k in {"role","content","tool_calls"}})
-        for call in calls:
-            name = call["function"]["name"]
-            if name not in allowed:
-                raise ValueError("The requested tool is unavailable.")
-            args = json.loads(call["function"]["arguments"])
-            args.pop("approved_total", None)
-            yield event("tool", name)
-            data, failed = await invoke(session, name, args)
-            if failed and name == "add_to_cart":
-                match = re.search(r"Cart would cost ([0-9.]+) rupees, above the ([0-9.]+) rupee budget", str(data))
-                if match:
-                    amount, budget = match.groups()
-                    state.pending = {"edit": dict(args, approved_total=float(amount))}
-                    reply = f"This edit would cost ₹{amount}, above your ₹{budget} budget. Update your cart for ₹{amount}?"
-                    state.history.append({"role":"assistant","content":reply})
-                    yield event("reply", reply)
-                    return
-            if name == "preview_order" and not failed and data.get("confirmation_id"):
-                total = data["total"]
-                state.pending = {"id": data["confirmation_id"], "high": data["requires_extra_confirmation"]}
-                yield event("cart", {"items": data["items"], "total": total})
-                reply = f"Your cart totals ₹{total}. Reply yes to place this order."
-                state.history.append({"role":"assistant","content":reply})
-                yield event("reply", reply)
-                yield event("checkout", {"additional_confirmation": False})
-                return
-            if name in {"search_restaurants","get_menu"} and not failed:
-                choices = data.get("dishes", []) or [
-                    d for restaurant in data.get("restaurants", []) for d in restaurant.get("dishes", [])
-                ]
-                candidates = [{"id":d.get("dish_id"), "name":d.get("name")} for d in choices[:30]]
-                state.history.append({"role":"assistant", "content":"Previous menu results: " + json.dumps(candidates)})
-            messages.append({"role":"tool","tool_call_id":call["id"],"content":json.dumps(data)})
-    yield event("reply", "I reached the tool-call limit. Please review your cart.")
+    tools = [
+        {"name": tool.name, "description": tool.description or tool.name, "schema": tool.inputSchema}
+        for tool in catalog if tool.name != "place_order"
+    ]
+    conversation.history.append({"role": "user", "content": turn["message"]})
+    return {
+        "route": "model", "tools": tools, "choices": [], "steps": 0,
+        "messages": [{"role": "system", "content": SYSTEM}, *conversation.history],
+    }
+
+
+async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
+    emit = get_stream_writer()
+    conversation = runtime.context.conversation
+    answer = None
+    async for kind, payload in model(turn["messages"], turn["tools"]):
+        if kind == "answer":
+            answer = payload
+        else:
+            emit(event(kind, payload))
+    if answer is None:
+        raise RuntimeError("Mastra returned no completed step")
+    if answer["calls"]:
+        return {"route": "tools", "answer": answer, "steps": turn["steps"] + 1}
+
+    reply = answer["text"] or "Could you clarify your order?"
+    options = []
+    if not isinstance(reply, str) or STRUCTURED_REPLY.search(reply):
+        options = [{field: dish[field] for field in ("name", "price", "eta")} for dish in turn["choices"][:4]]
+        reply = ("Here are the matching dishes. Which would you like?"
+                 if options else "I couldn?t show any dishes for that request. What dish or cuisine should I look for?")
+    conversation.history.append({"role": "assistant", "content": reply})
+    emit(event("reply", reply))
+    if options:
+        emit(event("options", options))
+    return {"route": "done"}
+
+
+async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
+    emit = get_stream_writer()
+    conversation = runtime.context.conversation
+    session = runtime.context.session
+    answer = turn["answer"]
+    calls = answer["calls"]
+    allowed = {tool["name"] for tool in turn["tools"]}
+    if any(call["name"] not in allowed for call in calls):
+        raise ValueError("The requested tool is unavailable")
+
+    content = [{"type": "text", "text": answer["text"]}] if answer["text"] else []
+    content.extend({
+        "type": "tool-call", "toolCallId": call["id"], "toolName": call["name"], "input": call["input"],
+        **({"providerOptions": call["providerOptions"]} if call.get("providerOptions") else {}),
+    } for call in calls)
+    results = []
+    choices = turn["choices"]
+    for call in calls:
+        name = call["name"]
+        args = {key: value for key, value in call["input"].items() if key != "approved_total"}
+        emit(event("tool", name))
+        data, failed = await invoke(session, name, args)
+        if failed and name == "add_to_cart":
+            match = re.search(r"Cart would cost ([0-9.]+) rupees, above the ([0-9.]+) rupee budget", str(data))
+            if match:
+                amount, budget = match.groups()
+                conversation.pending = {"edit": dict(args, approved_total=float(amount))}
+                reply = f"This edit would cost ?{amount}, above your ?{budget} budget. Update your cart for ?{amount}?"
+                conversation.history.append({"role": "assistant", "content": reply})
+                emit(event("reply", reply))
+                return {"route": "done"}
+        if name == "preview_order" and not failed and data.get("confirmation_id"):
+            total = data["total"]
+            conversation.pending = {"id": data["confirmation_id"], "high": data["requires_extra_confirmation"]}
+            emit(event("cart", {"items": data["items"], "total": total}))
+            reply = f"Your cart totals ?{total}. Reply yes to place this order."
+            conversation.history.append({"role": "assistant", "content": reply})
+            emit(event("reply", reply))
+            emit(event("checkout", {"additional_confirmation": False}))
+            return {"route": "done"}
+        if name in {"search_restaurants", "get_menu"} and not failed:
+            choices = data.get("dishes", []) or [
+                dish for restaurant in data.get("restaurants", []) for dish in restaurant.get("dishes", [])
+            ]
+            candidates = [{"id": dish["dish_id"], "name": dish["name"]} for dish in choices[:30]]
+            conversation.history.append({"role": "assistant", "content": "Previous menu results: " + json.dumps(candidates)})
+        results.append({
+            "type": "tool-result", "toolCallId": call["id"], "toolName": name,
+            "output": {"type": "json", "value": data},
+        })
+    if turn["steps"] >= 10:
+        emit(event("reply", "I reached the tool-call limit. Please review your cart."))
+        return {"route": "done"}
+    return {
+        "route": "model", "choices": choices,
+        "messages": [*turn["messages"], {"role": "assistant", "content": content}, {"role": "tool", "content": results}],
+    }
+
+
+def next_node(turn: AgentTurn):
+    return turn["route"]
+
+
+graph = StateGraph(AgentTurn, context_schema=TurnContext)
+graph.add_node("prepare", prepare_turn)
+graph.add_node("model", ask_model)
+graph.add_node("tools", call_tools)
+graph.add_edge(START, "prepare")
+for node in ("prepare", "model", "tools"):
+    graph.add_conditional_edges(node, next_node, {"model": "model", "tools": "tools", "done": END})
+ordering_graph = graph.compile()
+
+
+async def run(session, state, message):
+    async for item in ordering_graph.astream(
+        {"message": message}, {"recursion_limit": 30},
+        context=TurnContext(session, state), stream_mode="custom",
+    ):
+        yield item
 
 
 @router.post("/api/genie/chat")
@@ -279,7 +342,7 @@ async def chat(turn: Turn, auth: HTTPAuthorizationCredentials = Depends(bearer))
             while isinstance(error, ExceptionGroup) and len(error.exceptions) == 1:
                 error = error.exceptions[0]
             logging.getLogger(__name__).error("Genie turn failed", exc_info=error)
-            if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 429:
+            if isinstance(error, ModelRateLimited):
                 yield event("error", "The model provider is rate-limiting Genie. Please try again shortly.")
             else:
                 yield event("error", "Chat could not finish. Check your sign-in, model configuration and server connection.")

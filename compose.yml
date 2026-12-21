@@ -1,0 +1,44 @@
+services:
+  mongo:
+    image: mongo:8
+    command: ["mongod", "--replSet", "twiggy", "--bind_ip_all"]
+    volumes:
+      - commerce:/data/db
+    healthcheck:
+      test:
+        - CMD
+        - mongosh
+        - --quiet
+        - --eval
+        - |
+          try {
+            rs.status();
+          } catch (error) {
+            if (error.code !== 94) throw error;
+            rs.initiate({_id: 'twiggy', members: [{_id: 0, host: 'mongo:27017'}]});
+          }
+          quit(db.hello().isWritablePrimary ? 0 : 1);
+      interval: 5s
+      timeout: 5s
+      retries: 20
+  mastra:
+    build: ./mastra
+    environment:
+      MASTRA_HOST: 0.0.0.0
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GENIE_MASTRA_MODEL: ${GENIE_MASTRA_MODEL:-google/gemini-2.5-flash}
+  web:
+    build: .
+    depends_on:
+      mongo:
+        condition: service_healthy
+      mastra:
+        condition: service_started
+    environment:
+      TWIGGY_MONGO_URI: mongodb://mongo:27017/?replicaSet=twiggy
+      TWIGGY_MASTRA_URL: http://mastra:8100
+      TWIGGY_ALLOWED_HOSTS: ${TWIGGY_ALLOWED_HOSTS:-}
+    ports:
+      - "${TWIGGY_BIND_ADDRESS:-127.0.0.1}:8000:8000"
+volumes:
+  commerce:

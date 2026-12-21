@@ -1,10 +1,7 @@
 import hashlib
 import hmac
-import json
-import os
 import secrets
-import sqlite3
-from contextlib import contextmanager
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -13,14 +10,26 @@ from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from pymongo.errors import DuplicateKeyError
+from starlette.concurrency import run_in_threadpool
 
 import commerce
 import genie
 import mcp_server
+import storage
 
 ROOT = Path(__file__).resolve().parent
-DB_PATH = os.environ.get("TWIGGY_DB", str(ROOT / "twiggy.sqlite3"))
-app = FastAPI(title="Twiggy Commerce", lifespan=mcp_server.lifespan)
+db = storage.connect()
+
+
+@asynccontextmanager
+async def lifespan(application):
+    await run_in_threadpool(storage.initialize, db)
+    async with mcp_server.lifespan(application):
+        yield
+
+
+app = FastAPI(title="Twiggy Commerce", lifespan=lifespan)
 bearer = HTTPBearer()
 
 
@@ -41,28 +50,6 @@ class Signup(Login):
     profile: Profile
 
 
-@contextmanager
-def database():
-    conn = sqlite3.connect(DB_PATH, timeout=15)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys=ON")
-    try:
-        with conn:
-            yield conn
-    finally:
-        conn.close()
-
-
-def initialize():
-    with database() as db:
-        db.execute("""CREATE TABLE IF NOT EXISTS users (
-            id INTEGER PRIMARY KEY, token_hash TEXT UNIQUE NOT NULL, profile TEXT NOT NULL)""")
-        db.execute("""CREATE TABLE IF NOT EXISTS accounts (
-            email TEXT PRIMARY KEY, user_id INTEGER UNIQUE REFERENCES users(id),
-            salt BLOB NOT NULL, password_hash BLOB NOT NULL)""")
-        commerce.init(db)
-
-
 def fingerprint(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
@@ -72,18 +59,15 @@ def password_hash(password, salt):
                           maxmem=64*1024*1024, dklen=32)
 
 
-def create_user(db, profile):
+def create_user(profile, **account):
     token = secrets.token_urlsafe(32)
-    cursor = db.execute("INSERT INTO users(token_hash,profile) VALUES (?,?)",
-                        (fingerprint(token), profile.model_dump_json()))
-    return cursor.lastrowid, token
+    db.users.insert_one({"token_hash": fingerprint(token), "profile": profile.model_dump(), **account})
+    return token
 
 
 @app.post("/api/eval/token")
 def eval_token(profile: Profile):
-    with database() as db:
-        _, token = create_user(db, profile)
-    return {"token": token}
+    return {"token": create_user(profile)}
 
 
 @app.post("/api/signup", status_code=201)
@@ -91,32 +75,26 @@ def signup(data: Signup):
     salt = secrets.token_bytes(16)
     digest = password_hash(data.password, salt)
     try:
-        with database() as db:
-            uid, token = create_user(db, data.profile)
-            db.execute("INSERT INTO accounts VALUES (?,?,?,?)",
-                       (data.email.strip().casefold(), uid, salt, digest))
-    except sqlite3.IntegrityError:
-        raise HTTPException(409, "Email already registered")
+        token = create_user(data.profile, email=data.email.strip().casefold(), salt=salt, password_hash=digest)
+    except DuplicateKeyError as error:
+        raise HTTPException(409, "Email already registered") from error
     return {"token": token}
 
 
 @app.post("/api/login")
 def login(data: Login):
-    with database() as db:
-        row = db.execute("SELECT * FROM accounts WHERE email=?",
-                         (data.email.strip().casefold(),)).fetchone()
-        digest = password_hash(data.password, row["salt"] if row else bytes(16))
-        if not row or not hmac.compare_digest(digest, row["password_hash"]):
-            raise HTTPException(401, "Invalid email or password")
-        token = secrets.token_urlsafe(32)
-        db.execute("UPDATE users SET token_hash=? WHERE id=?", (fingerprint(token), row["user_id"]))
+    row = db.users.find_one({"email": data.email.strip().casefold()}, {"salt": 1, "password_hash": 1})
+    digest = password_hash(data.password, row["salt"] if row else bytes(16))
+    if not row or not hmac.compare_digest(digest, row["password_hash"]):
+        raise HTTPException(401, "Invalid email or password")
+    token = secrets.token_urlsafe(32)
+    db.users.update_one({"_id": row["_id"]}, {"$set": {"token_hash": fingerprint(token)}})
     return {"token": token}
 
 
 def authenticate(token):
-    with database() as db:
-        row = db.execute("SELECT id FROM users WHERE token_hash=?", (fingerprint(token),)).fetchone()
-        return row["id"] if row else None
+    row = db.users.find_one({"token_hash": fingerprint(token)}, {"_id": 1})
+    return row["_id"] if row else None
 
 
 def user(auth: HTTPAuthorizationCredentials = Depends(bearer)):
@@ -126,19 +104,20 @@ def user(auth: HTTPAuthorizationCredentials = Depends(bearer)):
     return uid
 
 
-def read_profile(db, uid):
-    return json.loads(db.execute("SELECT profile FROM users WHERE id=?", (uid,)).fetchone()[0])
+def read_profile(uid):
+    row = db.users.find_one({"_id": uid}, {"profile": 1})
+    if row is None:
+        raise ValueError("User unavailable")
+    return row["profile"]
 
 
 @app.get("/api/profile")
 def profile(uid=Depends(user)):
-    with database() as db:
-        return read_profile(db, uid)
+    return read_profile(uid)
 
 
 def execute(uid, name, args):
-    with database() as db:
-        return commerce.run(db, uid, read_profile(db, uid), name, args)
+    return commerce.run(db, uid, read_profile(uid), name, args)
 
 
 @app.post("/api/commerce/{action}")
@@ -150,7 +129,6 @@ def commerce_action(action: str, args: dict, uid=Depends(user)):
         raise HTTPException(400, str(exc))
 
 
-initialize()
 app.include_router(genie.router, dependencies=[Depends(user)])
 mcp_server.install(app, authenticate, execute)
 

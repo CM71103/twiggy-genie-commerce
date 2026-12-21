@@ -1,14 +1,15 @@
-﻿"""SQLite commerce rules shared by the REST and MCP entry points."""
+﻿"""Commerce rules shared by the REST and MCP entry points."""
 import argparse
 import json
 import math
 import secrets
-import sqlite3
 import time
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel, Field, StrictBool
+
+from storage import connect, initialize, transaction
 
 
 class Restaurant(BaseModel):
@@ -35,32 +36,32 @@ class Dish(BaseModel):
     rating: float = Field(ge=0, le=5)
 
 
-def init(db):
-    db.executescript("""
-    CREATE TABLE IF NOT EXISTS restaurants(id TEXT PRIMARY KEY,data TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS dishes(id TEXT PRIMARY KEY,rid TEXT NOT NULL,data TEXT NOT NULL);
-    CREATE INDEX IF NOT EXISTS dishes_by_restaurant ON dishes(rid);
-    CREATE TABLE IF NOT EXISTS basket(uid INTEGER PRIMARY KEY,data TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS previews(uid INTEGER PRIMARY KEY,token TEXT NOT NULL,expires INTEGER NOT NULL,snapshot TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS purchases(id TEXT PRIMARY KEY,uid INTEGER NOT NULL,created INTEGER NOT NULL,cancelled INTEGER NOT NULL,snapshot TEXT NOT NULL);
-    """)
+def city_key(value):
+    return norm(value).replace("bangalore", "bengaluru")
 
 
 def import_catalogue(db, data):
-    init(db)
-    restaurants = [Restaurant.model_validate(x) for x in data["restaurants"]]
-    dishes = [Dish.model_validate(x) for x in data["dishes"]]
-    ids = {r.restaurant_id for r in restaurants}
-    if len(ids) != len(restaurants) or len({d.dish_id for d in dishes}) != len(dishes):
+    restaurants = [Restaurant.model_validate(value).model_dump() for value in data["restaurants"]]
+    dishes = [Dish.model_validate(value).model_dump() for value in data["dishes"]]
+    restaurant_ids = {item["restaurant_id"] for item in restaurants}
+    if len(restaurant_ids) != len(restaurants) or len({item["dish_id"] for item in dishes}) != len(dishes):
         raise ValueError("Duplicate catalogue ID")
-    if any(d.restaurant_id not in ids for d in dishes):
+    if any(item["restaurant_id"] not in restaurant_ids for item in dishes):
         raise ValueError("Unknown restaurant in dish record")
-    with db:
-        db.execute("DELETE FROM dishes")
-        db.execute("DELETE FROM restaurants")
-        db.executemany("INSERT INTO restaurants VALUES (?,?)", ((r.restaurant_id,r.model_dump_json()) for r in restaurants))
-        db.executemany("INSERT INTO dishes VALUES (?,?,?)", ((d.dish_id,d.restaurant_id,d.model_dump_json()) for d in dishes))
-        db.execute("DELETE FROM previews")
+
+    def replace(session):
+        db.dishes.delete_many({}, session=session)
+        db.restaurants.delete_many({}, session=session)
+        if restaurants:
+            db.restaurants.insert_many([
+                dict(item, _id=item["restaurant_id"], city_key=city_key(item["city"]))
+                for item in restaurants
+            ], session=session)
+        if dishes:
+            db.dishes.insert_many([dict(item, _id=item["dish_id"]) for item in dishes], session=session)
+        db.users.update_many({"preview": {"$exists": True}}, {"$unset": {"preview": ""}}, session=session)
+
+    transaction(db, replace)
 
 
 def norm(s):
@@ -91,10 +92,10 @@ CENTRES = {"bengaluru":(12.972,77.595),"bangalore":(12.972,77.595),"mumbai":(19.
            "delhi":(28.614,77.209),"hyderabad":(17.385,78.487),"pune":(18.520,73.857),"chennai":(13.083,80.271)}
 
 
-def catalogue(db,profile):
-    places = [json.loads(row[0]) for row in db.execute("SELECT data FROM restaurants")]
-    city = norm(profile["city"]).replace("bangalore","bengaluru")
-    local = {r["restaurant_id"]:r for r in places if norm(r["city"]).replace("bangalore","bengaluru")==city}
+def catalogue(db, profile, session):
+    city = city_key(profile["city"])
+    places = db.restaurants.find({"city_key": city}, {"_id": 0, "city_key": 0}, session=session)
+    local = {restaurant["restaurant_id"]: restaurant for restaurant in places}
     if not local:
         return {}, {}
     centre = CENTRES.get(city) or tuple(sum(r[k] for r in local.values())/len(local) for k in ("latitude","longitude"))
@@ -106,8 +107,7 @@ def catalogue(db,profile):
         # Local equirectangular distance; model a 20 km/h city courier.
         km = 111.2*math.hypot(r["latitude"]-lat,(r["longitude"]-lon)*math.cos(math.radians((lat+r["latitude"])/2)))
         travel = math.ceil(km*3)
-        for row in db.execute("SELECT data FROM dishes WHERE rid=?", (rid,)):
-            d=json.loads(row[0])
+        for d in db.dishes.find({"restaurant_id": rid}, {"_id": 0}, session=session):
             dishes[d["dish_id"]]=dict(d,eta=d["prep_time"]+travel)
     return local,dishes
 
@@ -178,64 +178,79 @@ def edit(a,cart,p,dishes,local):
 STAGES=("PLACED","ACCEPTED","PREPARING","OUT_FOR_DELIVERY","DELIVERED")
 
 
-def run(db,user_id,profile,name,args):
-    now=int(time.time())
-    args={k:v for k,v in args.items() if v is not None}
-    with db:
-        read_only = name in {"track_order", "search_restaurants", "get_menu", "view_cart"}
-        db.execute("BEGIN" if read_only else "BEGIN IMMEDIATE")
-        if name in ("track_order","cancel_order"):
-            row=db.execute("SELECT created,cancelled,snapshot FROM purchases WHERE id=? AND uid=?",(args["order_id"],user_id)).fetchone()
-            if not row:
+def run(db, user_id, profile, name, args):
+    args = {key: value for key, value in args.items() if value is not None}
+    owner = {"_id": user_id}
+
+    def execute(session):
+        now = int(time.time())
+        if name in {"track_order", "cancel_order"}:
+            order_filter = {"_id": args["order_id"], "uid": user_id}
+            order = db.purchases.find_one(order_filter, session=session)
+            if not order:
                 raise ValueError("Order not found")
-            stage="CANCELLED" if row[1] else STAGES[min(4,max(0,(now-row[0])//60))]
-            if name=="cancel_order" and stage!="CANCELLED":
+            stage = "CANCELLED" if order["cancelled"] else STAGES[min(4, max(0, (now - order["created"]) // 60))]
+            if name == "cancel_order" and stage != "CANCELLED":
                 if stage not in STAGES[:2]:
                     raise ValueError("Too late to cancel")
-                db.execute("UPDATE purchases SET cancelled=1 WHERE id=? AND uid=?",(args["order_id"],user_id))
-                stage="CANCELLED"
-            return dict(json.loads(row[2]),order_id=args["order_id"],status=stage)
-        local,dishes=catalogue(db,profile)
-        if name in ("search_restaurants","get_menu"):
-            return find(local,dishes,profile,args,name=="get_menu")
-        row=db.execute("SELECT data FROM basket WHERE uid=?",(user_id,)).fetchone()
-        cart=json.loads(row[0]) if row else {"quantities":{},"budget":profile["budget"]}
-        if name=="add_to_cart":
-            current=edit(args,cart,profile,dishes,local)
-            db.execute("INSERT OR REPLACE INTO basket VALUES (?,?)",(user_id,json.dumps(cart)))
-            db.execute("DELETE FROM previews WHERE uid=?",(user_id,))
+                db.purchases.update_one(order_filter, {"$set": {"cancelled": True}}, session=session)
+                stage = "CANCELLED"
+            return dict(order["snapshot"], order_id=order["_id"], status=stage)
+
+        local, dishes = catalogue(db, profile, session)
+        if name in {"search_restaurants", "get_menu"}:
+            return find(local, dishes, profile, args, name == "get_menu")
+
+        account = db.users.find_one(owner, {"cart": 1, "preview": 1}, session=session)
+        if account is None:
+            raise ValueError("User unavailable")
+        cart = account.get("cart", {"quantities": {}, "budget": profile["budget"]})
+        if name == "add_to_cart":
+            current = edit(args, cart, profile, dishes, local)
+            db.users.update_one(owner, {"$set": {"cart": cart}, "$unset": {"preview": ""}}, session=session)
             return current
-        current=snapshot(cart["quantities"],dishes)
-        if name=="view_cart":
+        current = snapshot(cart["quantities"], dishes)
+        if name == "view_cart":
             return current
-        if name not in ("preview_order","place_order"):
+        if name not in {"preview_order", "place_order"}:
             raise ValueError("Unknown tool")
-        if not current["items"] or any(not local[d["restaurant_id"]]["is_open"] or not eligible(d,profile["diet"],profile["allergens"]) for d in current["items"]):
+        if not current["items"] or any(
+            not local[dish["restaurant_id"]]["is_open"] or not eligible(dish, profile["diet"], profile["allergens"])
+            for dish in current["items"]
+        ):
             raise ValueError("Checkout requires a nonempty, eligible cart from an open restaurant")
-        if current["total"]>min(profile["budget"],cart["budget"]) and current["total"]!=cart.get("approved_total"):
+        if current["total"] > min(profile["budget"], cart["budget"]) and current["total"] != cart.get("approved_total"):
             raise ValueError("Updated total requires budget approval")
-        data=json.dumps(current,sort_keys=True)
-        high=current["total"]>2000
-        if name=="preview_order":
-            token=secrets.token_urlsafe(24)
-            db.execute("INSERT OR REPLACE INTO previews VALUES (?,?,?,?)",(user_id,token,now+300,data))
-            return dict(current,confirmation_id=token,expires_at=now+300,requires_extra_confirmation=high)
-        match=db.execute("SELECT 1 FROM previews WHERE uid=? AND token=? AND expires>? AND snapshot=?",(user_id,args.get("confirmation_id"),now,data)).fetchone()
-        if not match:
+        high = current["total"] > 2000
+        if name == "preview_order":
+            token = secrets.token_urlsafe(24)
+            db.users.update_one(owner, {"$set": {"preview": {
+                "token": token, "expires": now + 300, "snapshot": current
+            }}}, session=session)
+            return dict(current, confirmation_id=token, expires_at=now + 300, requires_extra_confirmation=high)
+        preview = account.get("preview")
+        if (not preview or preview["token"] != args.get("confirmation_id")
+                or preview["expires"] <= now or preview["snapshot"] != current):
             raise ValueError("Valid confirmation for this user's current cart required")
         if high and args.get("confirm_high_value") is not True:
             raise ValueError("Ask for an additional confirmation for orders above 2000 rupees")
-        oid=secrets.token_urlsafe(12)
-        db.execute("INSERT INTO purchases VALUES (?,?,?,0,?)",(oid,user_id,now,data))
-        db.execute("DELETE FROM basket WHERE uid=?",(user_id,))
-        db.execute("DELETE FROM previews WHERE uid=?",(user_id,))
-        return dict(current,order_id=oid,status="PLACED")
+        order_id = secrets.token_urlsafe(12)
+        db.purchases.insert_one({
+            "_id": order_id, "uid": user_id, "created": now, "cancelled": False, "snapshot": current
+        }, session=session)
+        db.users.update_one(owner, {"$unset": {"cart": "", "preview": ""}}, session=session)
+        return dict(current, order_id=order_id, status="PLACED")
+
+    return transaction(db, execute)
 
 
-if __name__=="__main__":
-    parser=argparse.ArgumentParser(description="Import a normalized Twiggy JSON catalogue")
-    parser.add_argument("catalogue",type=Path)
-    parser.add_argument("--db",default=Path(__file__).with_name("twiggy.sqlite3"))
-    opts=parser.parse_args()
-    import_catalogue(sqlite3.connect(opts.db),json.loads(opts.catalogue.read_text(encoding="utf-8-sig")))
-
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Import a normalized Twiggy JSON catalogue into MongoDB")
+    parser.add_argument("catalogue", type=Path)
+    options = parser.parse_args()
+    db = connect()
+    try:
+        initialize(db)
+        import_catalogue(db, json.loads(options.catalogue.read_text(encoding="utf-8-sig")))
+    finally:
+        db.client.close()

@@ -1,28 +1,46 @@
 ﻿# Twiggy and Genie
 
-Twiggy serves one catalogue, cart and checkout implementation over REST and MCP. Genie uses the remote MCP endpoint just like an external assistant.
+Twiggy serves one catalogue, cart and checkout implementation over REST and MCP using FastAPI and MongoDB. Genie uses LangGraph to orchestrate the conversation and calls a private Mastra service for each streamed Gemini step. Genie uses the same MCP endpoint as external assistants.
 
 ## Run locally
 
-Use Python 3.11 or newer. From this directory in PowerShell:
+With Docker Compose, set `GEMINI_API_KEY` in your environment and run:
+
+~~~powershell
+docker compose up --build -d
+docker compose exec web python commerce.py demo_catalogue.json
+~~~
+
+Open http://127.0.0.1:8000 to register and chat. The API, checkout and external MCP clients can run independently of Gemini. The demo has two fictional restaurants and seven dishes in Bengaluru.
+
+To run the services directly, use Python 3.11 or newer, Node.js 22.13 or newer, and a MongoDB replica set. In one terminal, start Mastra with `GEMINI_API_KEY` set:
+
+~~~powershell
+Set-Location mastra
+npm ci
+npm start
+~~~
+
+From the repository directory in a second terminal:
 
 ~~~powershell
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-$env:GENIE_BASE_URL = "https://api.openai.com/v1"
-$env:GENIE_MODEL = "YOUR_TOOL_CALLING_MODEL"
-# Set GENIE_API_KEY privately in the server environment.
+$env:TWIGGY_MONGO_URI = "mongodb://127.0.0.1:27018/?replicaSet=twiggy"
+python commerce.py demo_catalogue.json
 python -m uvicorn main:app --host 127.0.0.1 --port 8000
 ~~~
 
-Open http://127.0.0.1:8000 to register and chat. The API, checkout and external MCP clients can run independently of an LLM key. The database starts empty. Import a normalized catalogue with the command below. The import replaces the current catalogue and invalidates existing previews. Use a separate database for evaluation.
+Use a new database for evaluation by setting `TWIGGY_MONGO_DB`. The importer replaces the catalogue and invalidates existing checkout previews. The root JSON object contains `restaurants` and `dishes` arrays. See `commerce.Restaurant` and `commerce.Dish` for fields and numeric bounds. Prices are whole INR, times are minutes, and coordinates are decimal degrees. An unknown allergen list is null. The importer discards free-form descriptions.
+
+### Move an existing SQLite database
 
 ~~~powershell
-python commerce.py demo_catalogue.json --db twiggy.sqlite3
+python migrate_sqlite.py twiggy.sqlite3
 ~~~
 
-The included fictional demo has two Bengaluru restaurants and seven dishes. Replace the input filename to import your own normalized JSON. The root JSON object contains restaurants and dishes arrays. See commerce.Restaurant and commerce.Dish for fields, allowed values and numeric bounds. Prices are whole INR, times are minutes, and coordinates are decimal degrees. An unknown allergen list is null. Free-form descriptions are discarded on import.
+Run this against an empty MongoDB database before importing the demo catalogue or starting to serve traffic. It copies accounts, token digests, profiles, the catalogue, carts, and order history. Existing checkout previews expire during migration. The SQLite source is opened read-only.
 
 ## Connect an MCP client
 
@@ -39,12 +57,12 @@ Start with search_restaurants, choose a dish_id, then use add_to_cart and view_c
 
 [Try the GitHub Pages preview](https://cm71103.github.io/twiggy-genie-commerce/). It runs a sample menu and demo checkout in the browser without accounts or real orders. GitHub Pages serves static files. Run the Python service separately for live Genie chat, authentication, and the remote MCP endpoint.
 
-Use one application process and a persistent SQLite volume. The Dockerfile serves port 8000. Mount writable storage at /data, set TWIGGY_ALLOWED_HOSTS to the external hostname, and terminate TLS at the reverse proxy. Import into the same TWIGGY_DB file served by the app. Genie defaults to the loopback MCP URL; set TWIGGY_MCP_URL if the backend runs at a different address. Keep model credentials on the server.
+Keep MongoDB and Mastra on a private network. Use a persistent MongoDB replica set or a managed cluster and set `TWIGGY_MONGO_URI` plus `TWIGGY_MONGO_DB` on the web service. Set `TWIGGY_MASTRA_URL` to the private Mastra address and supply the Gemini key to Mastra only. Set `TWIGGY_ALLOWED_HOSTS` to the external MCP hostname, and terminate TLS at the reverse proxy. Run one web worker for chat continuity. In Compose, only the web service publishes a port.
 
 ## Evaluation status
 
 The challenge catalogue and the 40 official sample intents have not been supplied. Official task success, constraint violations, average tool calls, latency and cost are unmeasured. Development checks do not count toward the required 25 official cases.
 
-In a live Gemini 2.5 Flash smoke run on the fictional catalogue, 2 of 3 cases passed with 0 observed constraint violations. Genie averaged 6.67 traced tool calls and 13.23 seconds per case. The provider did not report USD cost. Its rate limit interrupted the closed-restaurant fallback case. On a retry, Genie kept searching for the original dish rather than applying the fallback. After clarifying how to broaden a search when the customer delegates the choice, the isolated case passed in 16.78 seconds with 6 traced tool calls and 0 observed violations.
+The Gemini 2.5 Flash smoke run on LangGraph, Mastra, and MongoDB passed all 4 fictional demo cases with 0 observed constraint violations. Genie averaged 6.5 traced tool calls and 19.95 seconds per case. USD cost was unavailable from the provider. A separate MongoDB concurrency check confirmed that two simultaneous attempts with the same checkout confirmation created exactly one order.
 
 Development smoke cases and instructions for running the official inputs are in [EVALS.md](EVALS.md).

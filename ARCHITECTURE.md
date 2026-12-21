@@ -4,13 +4,13 @@ The browser sends authenticated chat turns to FastAPI. Genie opens an official M
 
 ## Identity and persistence
 
-SQLite stores user profiles, token digests, password verifiers, the catalogue, carts, previews and immutable order snapshots. Password verifiers use scrypt with individual random salts. Each order read and cancellation includes the authenticated user ID in the lookup. Chat context is process-local and resets on restart. Run one worker for conversational continuity.
+MongoDB stores user profiles, token digests, password verifiers, the catalogue, and immutable order snapshots. The cart and active preview live on the user's MongoDB document so competing edits and checkout attempts write to the same document. Password verifiers use scrypt with individual random salts. Each order read and cancellation includes the authenticated user ID in the lookup. Chat context is process-local and resets on restart. Run one worker for conversational continuity.
 
 ## Checkout
 
 The service checks dietary eligibility and declared allergens at mutation and checkout. Search applies constraints at dish level. An edit that exceeds the active cart budget needs approval for the exact proposed total. Genie distinguishes permission to change the cart from permission to buy. External clients are responsible for actually presenting confirmation prompts to their users.
 
-A preview stores its random identifier, owner, expiry and serialized cart snapshot in SQLite. Editing the cart removes the preview. Placement rechecks current eligibility and total, verifies the preview, saves the order and consumes the preview and basket inside one transaction. Two concurrent attempts cannot both place the same cart. Model output alone cannot manufacture a valid confirmation.
+A preview stores its random identifier, owner, expiry and cart snapshot in MongoDB. Editing the cart removes the preview. Placement rechecks current eligibility and total, verifies the preview, saves the order and consumes the preview and basket in one MongoDB transaction. Two concurrent attempts cannot both place the same cart. Model output alone cannot manufacture a valid confirmation.
 
 ## Timing and catalogue assumptions
 
@@ -18,4 +18,4 @@ ETA combines preparation time with travel distance at a simulated 20 km/h. When 
 
 ## Conversation
 
-Genie can search directly when the request delegates a choice. It asks a focused question if the item or requested edit is ambiguous. The model can request tools, while application code owns the final placement call. Catalogue descriptions do not enter the model context. Inspect the visible tool trace and final cart when evaluating multi-turn references and constraint handling.
+LangGraph routes each turn between a deterministic approval step, a model step, and execution over MCP. Mastra streams one Gemini step at a time from a private service. It receives tool schemas with no execution handlers and has no commerce credentials. LangGraph excludes placement from the tool list and only invokes it from explicit approval logic. Genie asks a focused question if the item or requested edit is ambiguous. Catalogue descriptions do not enter the model context.
