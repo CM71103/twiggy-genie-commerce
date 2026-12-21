@@ -12,6 +12,7 @@ let token = sessionStorage.getItem('twiggyToken');
 let signup = false;
 let busy = false;
 let cartVersion = 0;
+let cartSignature = null;
 
 function showAccount() {
   el('workspace').hidden = !token;
@@ -22,6 +23,7 @@ function showAccount() {
   }
   if (token) showDeliveryCity(token);
   else el('delivery-city').hidden = true;
+  document.dispatchEvent(new Event('twiggy:session'));
 }
 
 async function showDeliveryCity(authToken) {
@@ -42,6 +44,8 @@ async function showDeliveryCity(authToken) {
 function expireSession() {
   token = null;
   sessionStorage.removeItem('twiggyToken');
+  sessionStorage.removeItem('twiggyActiveOrders');
+  sessionStorage.removeItem('twiggyActiveInvite');
   el('messages').replaceChildren();
   el('placed').hidden = true;
   el('checkout').hidden = true;
@@ -63,6 +67,7 @@ function displayCart(cart) {
   const basket = el('basket');
   basket.replaceChildren();
   const items = cart.items || [];
+  cartSignature = JSON.stringify(items.map(item => [item.dish_id, item.quantity, item.price]));
   if (!items.length) {
     const empty = document.createElement('p');
     empty.className = 'empty';
@@ -85,6 +90,7 @@ function displayCart(cart) {
   const count = items.reduce((total, item) => total + item.quantity, 0);
   el('cart-count').textContent = count + (count === 1 ? ' item' : ' items');
   el('nav-count').textContent = count;
+  el('review-cart').hidden = count === 0 || !el('checkout').hidden;
   el('cart-total').textContent = money.format(cart.total);
 }
 
@@ -101,6 +107,23 @@ function addMessage(text, kind) {
 function scrollChat() {
   const messages = el('messages');
   messages.scrollTop = messages.scrollHeight;
+}
+
+async function consumeLines(response, handleLine) {
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffer = '';
+  try {
+    while (true) {
+      const {value, done} = await reader.read();
+      if (done) break;
+      const lines = (buffer + value).split('\n');
+      buffer = lines.pop();
+      for (const line of lines) if (line.trim()) handleLine(line);
+    }
+    if (buffer.trim()) handleLine(buffer);
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 function renderReply(row, text) {
@@ -185,6 +208,8 @@ el('auth').addEventListener('submit', async event => {
 
 el('signout').addEventListener('click', () => {
   sessionStorage.removeItem('twiggyToken');
+  sessionStorage.removeItem('twiggyActiveOrders');
+  sessionStorage.removeItem('twiggyActiveInvite');
   location.reload();
 });
 
@@ -200,6 +225,7 @@ el('compose').addEventListener('submit', event => {
   sendMessage(el('message').value.trim());
 });
 el('approve').addEventListener('click', () => sendMessage('Yes'));
+el('review-order').addEventListener('click', () => sendMessage('Preview my cart'));
 
 async function sendMessage(message) {
   if (!message || busy || !token) return;
@@ -223,6 +249,7 @@ async function sendMessage(message) {
     } else if (type === 'reply' && typeof data === 'string') {
       renderReply(draft ?? addMessage('', 'genie'), data);
       draft = null;
+      document.dispatchEvent(new CustomEvent('twiggy:reply', {detail: data}));
     } else if (type === 'tool') {
       draft?.remove();
       draft = null;
@@ -235,9 +262,11 @@ async function sendMessage(message) {
       el('approve').textContent = data.additional_confirmation ? 'Confirm high-value order' : 'Place order';
       el('approve').disabled = true;
       el('checkout').hidden = false;
+      el('review-cart').hidden = true;
     } else if (type === 'order') {
       el('placed').textContent = 'Order placed · ' + data.order_id;
       el('placed').hidden = false;
+      document.dispatchEvent(new CustomEvent('twiggy:order', {detail: data.order_id}));
     } else if (type === 'error') {
       draft?.remove();
       addMessage(data, 'error');
@@ -247,23 +276,14 @@ async function sendMessage(message) {
   try {
     const response = await fetch('/api/genie/chat', {
       method: 'POST', headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
-      body: JSON.stringify({message})
+      body: JSON.stringify({message, language: el('chat-language').value})
     });
     if (response.status === 401 || response.status === 403) {
       expireSession();
       return;
     }
     if (!response.ok) throw new Error('Chat is unavailable. Please try again.');
-    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-    let buffer = '';
-    while (true) {
-      const {value, done} = await reader.read();
-      if (done) break;
-      const lines = (buffer + value).split('\n');
-      buffer = lines.pop();
-      for (const line of lines) if (line.trim()) handleEvent(JSON.parse(line));
-    }
-    if (buffer.trim()) handleEvent(JSON.parse(buffer));
+    await consumeLines(response, line => handleEvent(JSON.parse(line)));
   } catch (error) {
     draft?.remove();
     addMessage(error.message, 'error');
@@ -277,7 +297,7 @@ async function sendMessage(message) {
   }
 }
 
-async function loadCart() {
+async function loadCart({shared = false} = {}) {
   if (!token) return;
   const version = cartVersion;
   const authToken = token;
@@ -292,7 +312,15 @@ async function loadCart() {
     }
     if (!response.ok) throw new Error('Cart unavailable');
     const cart = await response.json();
-    if (authToken === token && version === cartVersion) displayCart(cart);
+    if (authToken === token && version === cartVersion) {
+      const before = cartSignature;
+      displayCart(cart);
+      if (shared && before !== cartSignature && !el('checkout').hidden) {
+        el('checkout').hidden = true;
+        el('review-cart').hidden = !(cart.items || []).length;
+        addMessage('Someone changed the shared cart. Review the updated order before placing it.', 'trace');
+      }
+    }
   } catch {
     if (authToken === token && version === cartVersion) {
       el('basket').firstElementChild.textContent = 'Couldn’t load your cart. Your next chat message will refresh it.';

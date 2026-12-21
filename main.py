@@ -1,12 +1,15 @@
+import asyncio
 import hashlib
 import hmac
+import json
 import secrets
+import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
-from fastapi import Depends, FastAPI, HTTPException
-from fastapi.responses import FileResponse
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -48,6 +51,11 @@ class Login(BaseModel):
 
 class Signup(Login):
     profile: Profile
+
+
+class GuestAddition(BaseModel):
+    dish_id: str = Field(min_length=1, max_length=200)
+    quantity: int = Field(default=1, strict=True, ge=1, le=10)
 
 
 def fingerprint(token):
@@ -97,10 +105,11 @@ def authenticate(token):
     return row["_id"] if row else None
 
 
-def user(auth: HTTPAuthorizationCredentials = Depends(bearer)):
+def user(request: Request, auth: HTTPAuthorizationCredentials = Depends(bearer)):
     uid = authenticate(auth.credentials)
     if uid is None:
         raise HTTPException(401, "Invalid bearer token")
+    request.state.user_id = uid
     return uid
 
 
@@ -120,6 +129,89 @@ def execute(uid, name, args):
     return commerce.run(db, uid, read_profile(uid), name, args)
 
 
+def find_usual(uid):
+    return commerce.usual_dish(db, uid, read_profile(uid))
+
+
+@app.get("/api/genie/usual")
+def usual_dish(response: Response, uid=Depends(user)):
+    response.headers["Cache-Control"] = "no-store"
+    return {"usual": find_usual(uid)}
+
+
+@app.post("/api/group/invite", status_code=201)
+def create_invite(response: Response, uid=Depends(user)):
+    invite = secrets.token_urlsafe(32)
+    expires = int(time.time()) + 7200
+    db.users.update_one({"_id": uid}, {"$set": {"share": {"token_hash": fingerprint(invite), "expires": expires}}})
+    response.headers["Cache-Control"] = "no-store"
+    return {"invite": invite, "expires_at": expires}
+
+
+@app.delete("/api/group/invite", status_code=204)
+def revoke_invite(uid=Depends(user)):
+    db.users.update_one({"_id": uid}, {"$unset": {"share": ""}})
+
+
+def use_invite(invite, response, data=None):
+    try:
+        result = commerce.shared_cart(db, fingerprint(invite), data.model_dump() if data else None)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    if result is None:
+        raise HTTPException(404, "This shared cart link has expired or was closed.")
+    response.headers["Cache-Control"] = "no-store"
+    return result
+
+
+@app.get("/api/group/cart")
+def view_group_cart(response: Response, invite: str = Header(alias="X-Twiggy-Invite", min_length=43, max_length=43)):
+    return use_invite(invite, response)
+
+
+@app.post("/api/group/cart")
+def add_group_item(
+    data: GuestAddition, response: Response, invite: str = Header(alias="X-Twiggy-Invite", min_length=43, max_length=43)
+):
+    return use_invite(invite, response, data)
+
+
+@app.get("/api/orders/{order_id}/events")
+async def order_events(
+    request: Request, order_id: str, uid=Depends(user),
+    auth: HTTPAuthorizationCredentials = Depends(bearer),
+):
+    # Check ownership before sending HTTP 200 or opening a subscription.
+    def read_status():
+        return execute(uid, "track_order", {"order_id": order_id})["status"]
+
+    try:
+        status = await run_in_threadpool(read_status)
+    except ValueError as error:
+        raise HTTPException(404, "Order not found") from error
+
+    async def events():
+        previous = None
+        current = status
+        for tick in range(101):
+            if current != previous:
+                payload = json.dumps({"order_id": order_id, "status": current})
+                yield f"event: order\ndata: {payload}\n\n"
+                previous = current
+            elif tick % 5 == 0:
+                yield ": keep-alive\n\n"
+            if current in {"DELIVERED", "CANCELLED"} or await request.is_disconnected():
+                return
+            await asyncio.sleep(3)
+            if await run_in_threadpool(authenticate, auth.credentials) != uid:
+                return
+            current = await run_in_threadpool(read_status)
+
+    return StreamingResponse(events(), media_type="text/event-stream", headers={
+        "Cache-Control": "no-store", "X-Accel-Buffering": "no",
+    })
+
+
 @app.post("/api/commerce/{action}")
 def commerce_action(action: str, args: dict, uid=Depends(user)):
     try:
@@ -130,6 +222,7 @@ def commerce_action(action: str, args: dict, uid=Depends(user)):
 
 
 app.include_router(genie.router, dependencies=[Depends(user)])
+app.state.find_usual = find_usual
 mcp_server.install(app, authenticate, execute)
 
 

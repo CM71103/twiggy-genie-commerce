@@ -13,6 +13,14 @@ docker compose exec web python commerce.py demo_catalogue.json
 
 Open http://127.0.0.1:8000 to register and chat. The API, checkout and external MCP clients can run independently of Gemini. The demo has two fictional restaurants and seven dishes in Bengaluru.
 
+## Ordering features
+
+- **Live tracking** appears in chat after checkout. The browser subscribes to an authenticated event stream and reconnects when needed.
+- **Your usual** suggests a dish from recent non-cancelled orders that still fits the current profile, budget and menu. Asking about it leaves the cart untouched.
+- **Group ordering** lets the owner share a two-hour invite. Guests can add eligible quantities to the same cart. An addition invalidates an existing checkout preview. The link closes when the owner revokes it or completes checkout.
+- **Voice and Hinglish** are available from the chat composer. In a browser with speech recognition, **Speak** fills a draft for review. **Read reply** uses browser speech synthesis. Choose **Hinglish** to request Roman-script Hindi-English replies and Hindi speech recognition. Browser voice support varies and microphone use requires permission.
+- **Meal suggestions** change by time of day in India. Selecting a suggestion fills the message draft so the user can edit it before sending.
+
 To run the services directly, use Python 3.11 or newer, Node.js 22.13 or newer, and a MongoDB replica set. In one terminal, start Mastra with `GEMINI_API_KEY` set:
 
 ~~~powershell

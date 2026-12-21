@@ -4,8 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Genie · Twiggy</title>
-  <link rel="stylesheet" href="./style.css?v=genie-menu">
-  <script src="./app.js?v=genie-menu" defer></script>
+  <link rel="stylesheet" href="./style.css?v=genie-extras">
+  <script src="./app.js?v=genie-extras" defer></script>
+  <script src="./extras.js?v=genie-extras" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -56,10 +57,18 @@
             <button type="button" data-prompt="Show me spicy vegetarian options.">Spicy vegetarian <span aria-hidden="true">↗</span></button>
             <button type="button" data-prompt="Something under ₹300.">Under ₹300 <span aria-hidden="true">↗</span></button>
             <button type="button" data-prompt="What can arrive within 30 minutes?">Within 30 minutes <span aria-hidden="true">↗</span></button>
+            <button type="button" id="meal-suggestion" data-prompt="" hidden></button>
           </div>
           <form id="compose">
             <label class="sr-only" for="message">Message Genie</label>
             <div class="compose-row"><input id="message" maxlength="2500" required placeholder="Tell Genie what you’re craving…"><button class="primary" id="send">Send</button></div>
+            <div class="chat-tools" id="chat-tools" hidden>
+              <label>Language <select id="chat-language"><option value="auto">Auto</option><option value="hinglish">Hinglish</option></select></label>
+              <button class="quiet" id="record-voice" type="button" hidden>Speak</button>
+              <button class="quiet" id="read-voice" type="button" hidden disabled>Read reply</button>
+              <button class="quiet" id="usual-dish" type="button" hidden></button>
+            </div>
+            <p id="voice-status" class="inline-status" role="status" hidden></p>
           </form>
         </section>
         <aside class="order-rail" aria-labelledby="cart-title">
@@ -67,10 +76,25 @@
             <div class="panel-head cart-head"><h2 id="cart-title" tabindex="-1">Your cart</h2><span class="count" id="cart-count">0 items</span></div>
             <div id="basket" role="status" aria-live="polite"><p class="empty">Loading your cart…</p></div>
             <div class="cart-total"><span>Total</span><strong id="cart-total">—</strong></div>
+            <div id="review-cart" class="checkout" hidden>
+              <button class="quiet" id="review-order" type="button">Review order</button>
+            </div>
             <div id="checkout" class="checkout" hidden>
               <button class="primary" id="approve" type="button">Place order</button>
             </div>
             <p id="placed" class="placed" role="status" hidden></p>
+            <div class="share-tools" id="share-tools" hidden>
+              <button class="quiet" id="share-cart" type="button">Create group link</button>
+              <div id="share-details" hidden>
+                <label for="share-link">Two-hour invite</label>
+                <input id="share-link" readonly>
+                <div class="share-actions">
+                  <button class="quiet" id="copy-share" type="button">Copy link</button>
+                  <button class="quiet" id="end-share" type="button">Close link</button>
+                </div>
+              </div>
+              <p id="share-status" class="inline-status" role="status" hidden></p>
+            </div>
           </section>
           <div class="rail-photo food-photo" aria-hidden="true"></div>
         </aside>

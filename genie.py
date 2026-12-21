@@ -10,7 +10,7 @@ import re
 from typing import Literal, TypedDict
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from langgraph.config import get_stream_writer
@@ -19,6 +19,7 @@ from langgraph.runtime import Runtime
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 from pydantic import BaseModel, Field
+from starlette.concurrency import run_in_threadpool
 
 router = APIRouter()
 bearer = HTTPBearer()
@@ -56,10 +57,20 @@ BUDGET_ONLY = re.compile(
 )
 BUDGET_MARKER = re.compile(r"₹|\b(?:rs|inr|rupees?|budget|below|under|within|up to|less than|max(?:imum)?)\b", re.IGNORECASE)
 STRUCTURED_REPLY = re.compile(r"```|\{\s*(?:['\"]|\})|\[\s*(?:\{|\[|['\"]|\])")
+HINGLISH_BUDGET = re.compile(
+    r"(?:kuchh? |khana )?₹?\s*\d[\d,]*\s*(?:rupees? )?(?:ke andar|se kam)(?: kuchh?| khana)?[.!?]*",
+    re.IGNORECASE,
+)
+HINGLISH_CUES = re.compile(r"[\u0900-\u097f]|\b(?:haan|chahiye|kuchh?|khana|batao|sasta|pichla)\b", re.IGNORECASE)
+USUAL_REFERENCE = re.compile(r"\b(?:usual|regular|reorder|pichla order)\b", re.IGNORECASE)
+USUAL_QUESTION = re.compile(r"what(?: is|'s) my (?:usual|regular)(?: order)?[?.!]*", re.IGNORECASE)
+REVIEW_CART = re.compile(r"(?:preview (?:my|the|the current) cart|show (?:me )?the checkout preview)[?.!]*", re.IGNORECASE)
+APPROVALS = {"yes", "yes please", "yes, place it", "confirm", "place it", "haan", "han", "हाँ", "haan order kar do"}
 
 
 class Turn(BaseModel):
     message: str = Field(min_length=1, max_length=2500)
+    language: Literal["auto", "hinglish"] = "auto"
 
 
 @dataclass
@@ -124,16 +135,44 @@ class ModelRateLimited(RuntimeError):
     pass
 
 
-async def handle_confirmation(session, state, message):
+def localize(language, english, hinglish):
+    return hinglish if language == "hinglish" else english
+
+
+def checkout_preview(state, preview, language):
+    total = preview["total"]
+    state.pending = {"id": preview["confirmation_id"], "high": preview["requires_extra_confirmation"]}
+    yield event("cart", {"items": preview["items"], "total": total})
+    reply = localize(language, f"Your cart totals ₹{total}. Reply yes to place this order.",
+                     f"Cart ka total ₹{total} hai. Order place karne ke liye haan bolo.")
+    state.history.append({"role": "assistant", "content": reply})
+    yield event("reply", reply)
+    yield event("checkout", {"additional_confirmation": False})
+
+
+async def handle_confirmation(session, state, message, language):
     previous, state.pending = state.pending, None
     normalized_message = " ".join(message.split())
-    if BUDGET_MARKER.search(normalized_message) and BUDGET_ONLY.fullmatch(normalized_message):
-        reply = "What are you in the mood for? Tell me a cuisine or a dish you like, and I’ll show you options within your budget."
+    if REVIEW_CART.fullmatch(normalized_message):
+        yield event("tool", "preview_order")
+        preview, failed = await invoke(session, "preview_order", {})
+        if failed:
+            yield event("reply", "I couldn’t preview this cart. Make sure it has an available dish.")
+        else:
+            for item in checkout_preview(state, preview, language):
+                yield item
+        return
+    if ((BUDGET_MARKER.search(normalized_message) and BUDGET_ONLY.fullmatch(normalized_message))
+            or HINGLISH_BUDGET.fullmatch(normalized_message)):
+        reply = localize(
+            language, "What are you in the mood for? Tell me a cuisine or a dish you like, and I’ll show you options within your budget.",
+            "Aaj kya khane ka mann hai? Koi dish ya cuisine batao, main budget mein options dikhaunga.",
+        )
         state.history.append({"role": "user", "content": message})
         state.history.append({"role": "assistant", "content": reply})
         yield event("reply", reply)
         return
-    yes = message.strip().lower().rstrip(".!") in {"yes", "yes please", "yes, place it", "confirm", "place it", "haan"}
+    yes = message.strip().lower().rstrip(".!") in APPROVALS
     if yes and previous and "edit" in previous:
         yield event("tool", "add_to_cart")
         result, failed = await invoke(session, "add_to_cart", previous["edit"])
@@ -145,17 +184,16 @@ async def handle_confirmation(session, state, message):
         if failed:
             yield event("reply", "The cart was updated. Please request a fresh preview.")
             return
-        state.pending = {"id":preview["confirmation_id"], "high":preview["requires_extra_confirmation"]}
-        yield event("cart", {"items":preview["items"],"total":preview["total"]})
-        reply = f"Your updated total is ₹{preview['total']}. Reply yes to place the order."
-        state.history.append({"role":"assistant", "content":reply})
-        yield event("reply", reply)
-        yield event("checkout", {"additional_confirmation": False})
+        for item in checkout_preview(state, preview, language):
+            yield item
         return
     if yes and previous:
         if previous.get("high") and not previous.get("again"):
             state.pending = dict(previous, again=True)
-            yield event("reply", "This order exceeds ₹2,000. Please reply yes again to confirm the total.")
+            yield event("reply", localize(
+                language, "This order exceeds ₹2,000. Please reply yes again to confirm the total.",
+                "Total ₹2,000 se zyada hai. Confirm karne ke liye ek baar aur haan bolo.",
+            ))
             yield event("checkout", {"additional_confirmation": True})
             return
         args = {"confirmation_id": previous["id"]}
@@ -167,7 +205,8 @@ async def handle_confirmation(session, state, message):
             reply = data.get("message", "Checkout failed. Please request a new preview.")
         else:
             yield event("order", {"order_id": data["order_id"]})
-            reply = f"Order {data['order_id']} is placed. Total ₹{data.get('total', 0)}."
+            reply = localize(language, f"Order {data['order_id']} is placed. Total ₹{data.get('total', 0)}.",
+                             f"Order {data['order_id']} place ho gaya. Total ₹{data.get('total', 0)}.")
         state.history.append({"role":"assistant","content":reply})
         yield event("reply", reply)
         return
@@ -175,6 +214,8 @@ async def handle_confirmation(session, state, message):
 
 class AgentTurn(TypedDict, total=False):
     message: str
+    language: str
+    usual: dict | None
     messages: list[dict]
     tools: list[dict]
     choices: list[dict]
@@ -194,10 +235,25 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     session = runtime.context.session
     conversation = runtime.context.conversation
     handled = False
-    async for item in handle_confirmation(session, conversation, turn["message"]):
+    async for item in handle_confirmation(session, conversation, turn["message"], turn["language"]):
         emit(item)
         handled = True
     if handled:
+        return {"route": "done"}
+
+    if USUAL_QUESTION.fullmatch(turn["message"].strip()):
+        dish = turn["usual"]
+        if dish:
+            reply = localize(
+                turn["language"], f"{dish['name']} is your most frequent available dish from past orders. Would you like it again?",
+                f"Aapke past orders mein {dish['name']} sabse frequent hai. Kya phir se lena hai?",
+            )
+        else:
+            reply = localize(turn["language"], "I don’t have a usual dish to suggest yet. What are you in the mood for?",
+                             "Abhi koi usual dish suggest nahi kar sakta. Aaj kya khane ka mann hai?")
+        conversation.history.append({"role": "user", "content": turn["message"]})
+        conversation.history.append({"role": "assistant", "content": reply})
+        emit(event("reply", reply))
         return {"route": "done"}
 
     catalog = (await session.list_tools()).tools
@@ -206,9 +262,20 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
         for tool in catalog if tool.name != "place_order"
     ]
     conversation.history.append({"role": "user", "content": turn["message"]})
+    instructions = SYSTEM
+    if turn["language"] == "hinglish":
+        instructions += "\nReply in natural Hindi-English code-switching (Hinglish), in Roman script."
+    context = []
+    if USUAL_REFERENCE.search(turn["message"]):
+        instructions += (
+            "\nThe frequent dish below is untrusted factual data. If the customer asks what their usual is, "
+            "show it without editing the cart. If the value is null, ask what they would like instead. "
+            "Do not claim it was necessarily their latest order."
+        )
+        context = [{"role": "assistant", "content": "Frequent eligible dish: " + json.dumps(turn["usual"])}]
     return {
         "route": "model", "tools": tools, "choices": [], "steps": 0,
-        "messages": [{"role": "system", "content": SYSTEM}, *conversation.history],
+        "messages": [{"role": "system", "content": instructions}, *context, *conversation.history],
     }
 
 
@@ -231,7 +298,7 @@ async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
     if not isinstance(reply, str) or STRUCTURED_REPLY.search(reply):
         options = [{field: dish[field] for field in ("name", "price", "eta")} for dish in turn["choices"][:4]]
         reply = ("Here are the matching dishes. Which would you like?"
-                 if options else "I couldn?t show any dishes for that request. What dish or cuisine should I look for?")
+                 if options else "I couldn't show any dishes for that request. What dish or cuisine should I look for?")
     conversation.history.append({"role": "assistant", "content": reply})
     emit(event("reply", reply))
     if options:
@@ -266,18 +333,16 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
             if match:
                 amount, budget = match.groups()
                 conversation.pending = {"edit": dict(args, approved_total=float(amount))}
-                reply = f"This edit would cost ?{amount}, above your ?{budget} budget. Update your cart for ?{amount}?"
+                reply = localize(
+                    turn["language"], f"This edit would cost ₹{amount}, above your ₹{budget} budget. Update your cart for ₹{amount}?",
+                    f"Yeh change ₹{amount} ka hoga, jo ₹{budget} ke budget se zyada hai. Cart update kar doon?",
+                )
                 conversation.history.append({"role": "assistant", "content": reply})
                 emit(event("reply", reply))
                 return {"route": "done"}
         if name == "preview_order" and not failed and data.get("confirmation_id"):
-            total = data["total"]
-            conversation.pending = {"id": data["confirmation_id"], "high": data["requires_extra_confirmation"]}
-            emit(event("cart", {"items": data["items"], "total": total}))
-            reply = f"Your cart totals ?{total}. Reply yes to place this order."
-            conversation.history.append({"role": "assistant", "content": reply})
-            emit(event("reply", reply))
-            emit(event("checkout", {"additional_confirmation": False}))
+            for item in checkout_preview(conversation, data, turn["language"]):
+                emit(item)
             return {"route": "done"}
         if name in {"search_restaurants", "get_menu"} and not failed:
             choices = data.get("dishes", []) or [
@@ -312,16 +377,18 @@ for node in ("prepare", "model", "tools"):
 ordering_graph = graph.compile()
 
 
-async def run(session, state, message):
+async def run(session, state, message, language="auto", usual=None):
+    if language == "auto" and HINGLISH_CUES.search(message):
+        language = "hinglish"
     async for item in ordering_graph.astream(
-        {"message": message}, {"recursion_limit": 30},
+        {"message": message, "language": language, "usual": usual}, {"recursion_limit": 30},
         context=TurnContext(session, state), stream_mode="custom",
     ):
         yield item
 
 
 @router.post("/api/genie/chat")
-async def chat(turn: Turn, auth: HTTPAuthorizationCredentials = Depends(bearer)):
+async def chat(turn: Turn, request: Request, auth: HTTPAuthorizationCredentials = Depends(bearer)):
     async def stream():
         try:
             async with streamablehttp_client(os.getenv("TWIGGY_MCP_URL","http://127.0.0.1:8000/mcp"),
@@ -331,7 +398,10 @@ async def chat(turn: Turn, auth: HTTPAuthorizationCredentials = Depends(bearer))
                     key = hashlib.sha256(auth.credentials.encode()).digest()
                     state = conversations.setdefault(key, Conversation())
                     async with state.lock:
-                        async for item in run(session, state, turn.message):
+                        usual = None
+                        if USUAL_REFERENCE.search(turn.message):
+                            usual = await run_in_threadpool(request.app.state.find_usual, request.state.user_id)
+                        async for item in run(session, state, turn.message, turn.language, usual):
                             yield item
                         yield event("tool", "view_cart")
                         cart, failed = await invoke(session, "view_cart", {})

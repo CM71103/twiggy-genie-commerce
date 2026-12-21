@@ -104,6 +104,20 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .checkout { padding: 0 24px 20px; }
 .checkout button { width: 100%; }
 .placed { margin: 0 24px 20px; padding: 12px; background: var(--leaf); border-radius: var(--control-radius); overflow-wrap: anywhere; }
+.chat-tools, .share-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.chat-tools { margin-top: 8px; }
+.chat-tools label { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+.chat-tools select { min-height: 44px; width: auto; }
+.chat-tools button { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.chat-tools button:disabled { cursor: default; }
+.inline-status { color: var(--muted); font-size: 14px; margin-top: 4px; }
+.order-update { border: 1px solid var(--line); background: var(--paper); }
+.share-tools { margin: 0 24px 16px; border-top: 1px solid var(--line); padding-top: 8px; }
+.share-tools label { display: block; margin-bottom: 4px; font-size: 14px; }
+.group-menu { padding: 16px 24px; }
+.group-menu input { margin-bottom: 12px; }
+.group-menu .dish-options { width: 100%; }
+#group-status { margin-bottom: 12px; }
 .rail-photo { min-height: 216px; border-radius: var(--panel-radius); background-position: center 48%; }
 
 @media (max-width: 860px) {
@@ -114,6 +128,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
   .panel-head, #messages, #compose, .starters { padding-inline: 16px; }
   #basket, .checkout { padding-inline: 16px; }
   .cart-total, .placed { margin-inline: 16px; }
+  .share-tools { margin-inline: 16px; }
 }
 
 @media (max-width: 680px) {

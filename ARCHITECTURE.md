@@ -19,3 +19,9 @@ ETA combines preparation time with travel distance at a simulated 20 km/h. When 
 ## Conversation
 
 LangGraph routes each turn between a deterministic approval step, a model step, and execution over MCP. Mastra streams one Gemini step at a time from a private service. It receives tool schemas with no execution handlers and has no commerce credentials. LangGraph excludes placement from the tool list and only invokes it from explicit approval logic. Genie asks a focused question if the item or requested edit is ambiguous. Catalogue descriptions do not enter the model context.
+
+## Group carts, preferences and live tracking
+
+Group links use an expiring, hashed capability on the owner’s user document. A guest request resolves the capability and updates the same cart in one transaction using existing eligibility and budget checks. It cannot produce an order confirmation. Placement consumes the cart and closes the invite in the same transaction.
+
+The preference shortcut ranks dishes from the owner’s 50 most recent non-cancelled orders and rechecks availability, diet, allergies, and the current budget. Live status uses an authenticated server-sent event stream. It reads the same lifecycle as MCP, emits only changes, and ends on delivery or cancellation.

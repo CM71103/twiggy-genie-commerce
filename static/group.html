@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Group order · Twiggy</title>
+  <link rel="stylesheet" href="./style.css?v=genie-extras">
+  <script src="./group.js?v=genie-extras" defer></script>
+</head>
+<body>
+  <header class="topbar"><div class="topbar-inner"><a class="brand" href="./">Twiggy<span class="brand-product">Genie</span></a></div></header>
+  <main class="page">
+    <div class="order-intro">
+      <h1>Group order</h1>
+      <p>Choices fit the host’s profile and budget. The host places the order.</p>
+    </div>
+    <p id="group-status" role="status" class="inline-status">Opening shared cart…</p>
+    <div class="work-grid" id="group-workspace" hidden>
+      <section class="panel" aria-labelledby="group-menu">
+        <div class="panel-head"><h2 id="group-menu">Add a dish</h2></div>
+        <div class="group-menu">
+          <label for="dish-filter">Filter dishes</label>
+          <input type="search" id="dish-filter" placeholder="Dish or restaurant">
+          <ul id="group-dishes" class="dish-options"></ul>
+          <p id="group-empty" class="empty" hidden>No matching dishes fit the remaining budget.</p>
+        </div>
+      </section>
+      <aside class="panel" aria-labelledby="group-cart-title">
+        <div class="panel-head"><h2 id="group-cart-title">Shared cart</h2></div>
+        <div id="basket" role="status"></div>
+        <div class="cart-total"><span>Total</span><strong id="group-total">—</strong></div>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

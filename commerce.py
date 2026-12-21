@@ -4,6 +4,7 @@ import json
 import math
 import secrets
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Literal
 
@@ -178,6 +179,67 @@ def edit(a,cart,p,dishes,local):
 STAGES=("PLACED","ACCEPTED","PREPARING","OUT_FOR_DELIVERY","DELIVERED")
 
 
+def usual_dish(db, user_id, profile):
+    def find_usual(session):
+        orders = db.purchases.find(
+            {"uid": user_id, "cancelled": False}, {"snapshot.items.dish_id": 1}, session=session
+        ).sort("created", -1).limit(50)
+        counts = Counter(
+            dish_id for order in orders
+            for dish_id in dict.fromkeys(item["dish_id"] for item in order["snapshot"]["items"])
+        )
+        if not counts:
+            return None
+        local, dishes = catalogue(db, profile, session)
+        for dish_id, count in counts.most_common():
+            dish = dishes.get(dish_id)
+            if (dish and local[dish["restaurant_id"]]["is_open"] and dish["price"] <= profile["budget"]
+                    and eligible(dish, profile["diet"], profile["allergens"])):
+                return {"dish_id": dish_id, "name": dish["name"], "price": dish["price"], "order_count": count}
+        return None
+    return transaction(db, find_usual)
+
+
+def shared_cart(db, token_hash, addition=None):
+    def use_invite(session):
+        account = db.users.find_one(
+            {"share.token_hash": token_hash, "share.expires": {"$gt": int(time.time())}},
+            {"profile": 1, "cart": 1}, session=session
+        )
+        if account is None:
+            return None
+        profile = account["profile"]
+        cart = account.get("cart", {"quantities": {}, "budget": profile["budget"]})
+        local, dishes = catalogue(db, profile, session)
+        if addition:
+            current = edit(addition, cart, profile, dishes, local)
+            save_cart(db, account["_id"], cart, session)
+        else:
+            current = snapshot(cart["quantities"], dishes)
+        restaurant_id = current["items"][0]["restaurant_id"] if current["items"] else None
+        choices = [
+            {field: dish[field] for field in ("dish_id", "name", "price", "eta")}
+            | {"restaurant": local[dish["restaurant_id"]]["name"]}
+            for dish in dishes.values()
+            if local[dish["restaurant_id"]]["is_open"]
+            and (not restaurant_id or dish["restaurant_id"] == restaurant_id)
+            and current["total"] + dish["price"] <= cart["budget"]
+            and eligible(dish, profile["diet"], profile["allergens"])
+        ]
+        public_cart = {
+            "items": [{key: item[key] for key in ("name", "quantity")} for item in current["items"]],
+            "total": current["total"],
+        }
+        return {"cart": public_cart, "choices": choices}
+    return transaction(db, use_invite)
+
+
+def save_cart(db, user_id, cart, session):
+    db.users.update_one(
+        {"_id": user_id}, {"$set": {"cart": cart}, "$unset": {"preview": ""}}, session=session
+    )
+
+
 def run(db, user_id, profile, name, args):
     args = {key: value for key, value in args.items() if value is not None}
     owner = {"_id": user_id}
@@ -207,7 +269,7 @@ def run(db, user_id, profile, name, args):
         cart = account.get("cart", {"quantities": {}, "budget": profile["budget"]})
         if name == "add_to_cart":
             current = edit(args, cart, profile, dishes, local)
-            db.users.update_one(owner, {"$set": {"cart": cart}, "$unset": {"preview": ""}}, session=session)
+            save_cart(db, user_id, cart, session)
             return current
         current = snapshot(cart["quantities"], dishes)
         if name == "view_cart":
@@ -238,7 +300,7 @@ def run(db, user_id, profile, name, args):
         db.purchases.insert_one({
             "_id": order_id, "uid": user_id, "created": now, "cancelled": False, "snapshot": current
         }, session=session)
-        db.users.update_one(owner, {"$unset": {"cart": "", "preview": ""}}, session=session)
+        db.users.update_one(owner, {"$unset": {"cart": "", "preview": "", "share": ""}}, session=session)
         return dict(current, order_id=order_id, status="PLACED")
 
     return transaction(db, execute)
