@@ -73,6 +73,10 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .bubble { max-width: min(90%, 63ch); border-radius: 15px 15px 15px 4px; padding: 10px 14px; background: var(--leaf); white-space: pre-wrap; overflow-wrap: anywhere; }
 .bubble.user { align-self: flex-end; border-radius: 15px 15px 4px 15px; background: var(--green); color: #fff; }
 .trace { color: var(--muted); margin-left: 4px; font-size: 13px; }
+.dish-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr)); gap: 8px; width: min(100%, 36rem); margin: 0; padding: 0; list-style: none; }
+.dish-options button { display: grid; gap: 2px; width: 100%; height: 100%; border: 1px solid var(--line); background: var(--paper); color: var(--ink); text-align: left; overflow-wrap: anywhere; }
+.dish-options button:hover { border-color: #99a998; background: var(--leaf); }
+.dish-options span { color: var(--muted); font-size: 14px; font-weight: 500; }
 .error { color: #952b1b; }
 .bubble.error { background: #fae9e4; }
 .starters { display: flex; flex-wrap: wrap; gap: 7px; padding: 0 20px 13px; }

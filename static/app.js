@@ -1,10 +1,7 @@
 ﻿const el = id => document.getElementById(id);
 const money = new Intl.NumberFormat('en-IN', {style: 'currency', currency: 'INR', maximumFractionDigits: 2, minimumFractionDigits: 0});
 const toolLabels = {
-  search_restaurants: 'Finding matching dishes',
-  get_menu: 'Checking the menu',
   add_to_cart: 'Updating your cart',
-  view_cart: 'Checking your cart',
   preview_order: 'Preparing checkout',
   place_order: 'Placing your order',
   track_order: 'Checking order status',
@@ -100,6 +97,31 @@ function renderReply(row, text) {
   scrollChat();
 }
 
+function displayOptions(items) {
+  const list = document.createElement('ul');
+  list.className = 'dish-options';
+  list.setAttribute('aria-label', 'Matching dishes');
+  for (const item of items) {
+    const row = document.createElement('li');
+    const choice = document.createElement('button');
+    choice.type = 'button';
+    const name = document.createElement('strong');
+    name.textContent = item.name;
+    const details = document.createElement('span');
+    details.textContent = money.format(item.price) + ' · ' + item.eta + ' min';
+    choice.append(name, details);
+    choice.addEventListener('click', () => {
+      if (busy) return;
+      el('message').value = 'Add one ' + item.name + ' to my cart.';
+      el('message').focus();
+    });
+    row.append(choice);
+    list.append(row);
+  }
+  el('messages').append(list);
+  scrollChat();
+}
+
 el('mode').addEventListener('click', () => {
   signup = !signup;
   el('profile').hidden = !signup;
@@ -178,13 +200,15 @@ async function sendMessage(message) {
       draft ??= addMessage('', 'genie');
       draft.append(document.createTextNode(data));
       scrollChat();
-    } else if (type === 'reply') {
+    } else if (type === 'reply' && typeof data === 'string') {
       renderReply(draft ?? addMessage('', 'genie'), data);
       draft = null;
     } else if (type === 'tool') {
       draft?.remove();
       draft = null;
-      addMessage(toolLabels[data] ?? data, 'trace');
+      if (Object.hasOwn(toolLabels, data)) addMessage(toolLabels[data], 'trace');
+    } else if (type === 'options') {
+      displayOptions(data);
     } else if (type === 'cart') {
       displayCart(data);
     } else if (type === 'checkout') {

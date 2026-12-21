@@ -37,7 +37,9 @@ If a search is empty, vary the name query while keeping the user's constraints. 
 When the user authorizes a fallback to any eligible dish and the named choice is unavailable,
 search again without query or cuisine unless the user explicitly requires a cuisine for the fallback.
 Use atomic replacement for swaps. After a successful requested edit, call preview_order.
-Preview checkout only after a dish has been chosen. Do not claim checkout succeeded. Quote prices in rupees."""
+Preview checkout only after a dish has been chosen. Do not claim checkout succeeded. Quote prices in rupees.
+Go straight to the result or question without announcing searches or menu checks.
+Summarize dishes in ordinary language without pasting tool output, JSON or code blocks."""
 
 BUDGET_ONLY = re.compile(
     r"(?:(?:can you |could you |please |i (?:want|need) )*"
@@ -49,6 +51,7 @@ BUDGET_ONLY = re.compile(
     re.IGNORECASE,
 )
 BUDGET_MARKER = re.compile(r"₹|\b(?:rs|inr|rupees?|budget|below|under|within|up to|less than|max(?:imum)?)\b", re.IGNORECASE)
+STRUCTURED_REPLY = re.compile(r"```|\{\s*(?:['\"]|\})|\[\s*(?:\{|\[|['\"]|\])")
 
 
 class Turn(BaseModel):
@@ -106,6 +109,7 @@ async def model(messages, tools):
             calls = {}
             parts = []
             usage = None
+            stream_prose = True
             async for line in response.aiter_lines():
                 if not line.startswith("data:"):
                     continue
@@ -121,9 +125,14 @@ async def model(messages, tools):
                 if not choices:
                     continue
                 delta = choices[0].get("delta", {})
-                if delta.get("content"):
-                    parts.append(delta["content"])
-                    yield "delta", delta["content"]
+                if content := delta.get("content"):
+                    if not isinstance(content, str):
+                        content = json.dumps(content)
+                    parts.append(content)
+                    # Hold possible serialized data until the full reply can be classified.
+                    stream_prose = stream_prose and not any(mark in content for mark in "{[`")
+                    if stream_prose:
+                        yield "delta", content
                 for position, piece in enumerate(delta.get("tool_calls", [])):
                     index = piece.get("index", position)
                     call = calls.setdefault(index, {"type":"function","id":"",
@@ -191,6 +200,7 @@ async def run(session, state, message):
     allowed = {f["function"]["name"] for f in functions}
     state.history.append({"role":"user","content":message})
     messages = [{"role":"system","content":SYSTEM}, *state.history]
+    choices = []
     for _ in range(10):
         async for kind, payload in model(messages, functions):
             if kind == "answer":
@@ -200,8 +210,15 @@ async def run(session, state, message):
         calls = answer.get("tool_calls") or []
         if not calls:
             reply = answer.get("content") or "Could you clarify your order?"
+            options = []
+            if not isinstance(reply, str) or STRUCTURED_REPLY.search(reply):
+                options = [{field: dish[field] for field in ("name", "price", "eta")} for dish in choices[:4]]
+                reply = ("Here are the matching dishes. Which would you like?"
+                         if options else "I couldn’t show any dishes for that request. What dish or cuisine should I look for?")
             state.history.append({"role":"assistant","content":reply})
             yield event("reply", reply)
+            if options:
+                yield event("options", options)
             return
         messages.append({k:v for k,v in answer.items() if k in {"role","content","tool_calls"}})
         for call in calls:
