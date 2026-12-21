@@ -15,10 +15,27 @@ let cartVersion = 0;
 
 function showAccount() {
   el('workspace').hidden = !token;
-  el('signout').hidden = !token;
+  el('account-nav').hidden = !token;
   el('account').hidden = Boolean(token);
   if (token && !el('messages').hasChildNodes()) {
-    addMessage('Tell me what you’re craving or what you want to spend. I’ll help you find something that fits.', 'genie');
+    addMessage('What sounds good? Tell me a dish you like or a cuisine you’re in the mood for.', 'genie');
+  }
+  if (token) showDeliveryCity(token);
+  else el('delivery-city').hidden = true;
+}
+
+async function showDeliveryCity(authToken) {
+  try {
+    const response = await fetch('/api/profile', {
+      cache: 'no-store', headers: {Authorization: 'Bearer ' + authToken}
+    });
+    if (!response.ok) return;
+    const {city} = await response.json();
+    if (token !== authToken || !city) return;
+    el('delivery-city').textContent = 'Delivering in ' + city;
+    el('delivery-city').hidden = false;
+  } catch {
+    // Chat and checkout still work if the location label cannot load.
   }
 }
 
@@ -30,6 +47,7 @@ function expireSession() {
   el('checkout').hidden = true;
   el('starters').hidden = false;
   el('message').value = '';
+  displayCart({items: [], total: 0});
   showAccount();
   showAuthError('Your session ended. Sign in to continue.');
   el('auth').elements.email.focus();
@@ -64,7 +82,9 @@ function displayCart(cart) {
     line.append(description, subtotal);
     basket.append(line);
   }
-  el('cart-count').textContent = items.reduce((total, item) => total + item.quantity, 0);
+  const count = items.reduce((total, item) => total + item.quantity, 0);
+  el('cart-count').textContent = count + (count === 1 ? ' item' : ' items');
+  el('nav-count').textContent = count;
   el('cart-total').textContent = money.format(cart.total);
 }
 

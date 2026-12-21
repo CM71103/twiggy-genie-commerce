@@ -4,21 +4,24 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Genie · Twiggy</title>
-  <link rel="stylesheet" href="/style.css?v=genie-dish-options">
-  <script src="/app.js?v=genie-dish-options" defer></script>
+  <link rel="stylesheet" href="/style.css?v=genie-menu">
+  <script src="/app.js?v=genie-menu" defer></script>
 </head>
 <body>
   <header class="topbar">
     <div class="topbar-inner">
-      <a class="brand" href="/" aria-label="Twiggy Genie home"><span class="brand-mark" aria-hidden="true">T</span>Twiggy<span class="brand-product">Genie</span></a>
-      <button id="signout" class="quiet" hidden>Sign out</button>
+      <a class="brand" href="/" aria-label="Twiggy Genie home">Twiggy<span class="brand-product">Genie</span></a>
+      <div id="account-nav" class="account-nav" hidden>
+        <a class="cart-link" href="#cart-title">Cart <span id="nav-count">0</span></a>
+        <button id="signout" class="quiet" type="button">Sign out</button>
+      </div>
     </div>
   </header>
   <main class="page">
     <section id="account" class="welcome" aria-labelledby="welcome-title">
       <div class="welcome-form">
-        <h1 id="welcome-title">What sounds good?</h1>
-        <p class="intro">Tell Genie what you’re craving. Explore dishes that fit your taste and budget, then choose what goes in your cart.</p>
+        <h1 id="welcome-title">Dinner starts here</h1>
+        <p class="intro">Tell Genie what you’re craving. It’ll help you find dishes that fit your taste, budget and delivery time.</p>
         <form id="auth">
           <label>Email<input type="email" name="email" required autocomplete="email"></label>
           <label>Password<input type="password" name="password" minlength="8" required autocomplete="current-password"></label>
@@ -41,32 +44,35 @@
     </section>
 
     <div id="workspace" hidden>
-      <div class="banner">
-        <div><h1>What sounds good?</h1><p>Find your next meal with Genie.</p></div>
-        <div class="banner-photo food-photo" aria-hidden="true"></div>
+      <div class="order-intro">
+        <div><p id="delivery-city" class="delivery-city" hidden></p><h1>Find your next meal</h1></div>
+        <p>Start with a craving, a budget or the time you have.</p>
       </div>
       <div class="work-grid">
         <section class="panel chat" aria-labelledby="chat-title">
-          <div class="panel-head"><span class="genie-mark" aria-hidden="true">✦</span><h2 id="chat-title">Chat with Genie</h2></div>
+          <div class="panel-head"><h2 id="chat-title">Chat with Genie</h2></div>
           <div id="messages" role="log" aria-label="Conversation" tabindex="0"></div>
-          <div id="starters" class="starters" aria-label="Suggested messages">
-            <button type="button" data-prompt="Show me spicy vegetarian options.">Spicy vegetarian</button>
-            <button type="button" data-prompt="Something under ₹300.">Under ₹300</button>
-            <button type="button" data-prompt="What can arrive within 30 minutes?">Within 30 minutes</button>
+          <div id="starters" class="starters" role="group" aria-label="Suggested messages">
+            <button type="button" data-prompt="Show me spicy vegetarian options.">Spicy vegetarian <span aria-hidden="true">↗</span></button>
+            <button type="button" data-prompt="Something under ₹300.">Under ₹300 <span aria-hidden="true">↗</span></button>
+            <button type="button" data-prompt="What can arrive within 30 minutes?">Within 30 minutes <span aria-hidden="true">↗</span></button>
           </div>
           <form id="compose">
             <label class="sr-only" for="message">Message Genie</label>
             <div class="compose-row"><input id="message" maxlength="2500" required placeholder="Tell Genie what you’re craving…"><button class="primary" id="send">Send</button></div>
           </form>
         </section>
-        <aside class="panel cart" aria-labelledby="cart-title">
-          <div class="panel-head cart-head"><h2 id="cart-title">Your cart</h2><span class="count" id="cart-count">0</span></div>
-          <div id="basket" role="status" aria-live="polite"><p class="empty">Loading your cart…</p></div>
-          <div class="cart-total"><span>Total</span><strong id="cart-total">—</strong></div>
-          <div id="checkout" class="checkout" hidden>
-            <button class="primary" id="approve" type="button">Place order</button>
-          </div>
-          <p id="placed" class="placed" role="status" hidden></p>
+        <aside class="order-rail" aria-labelledby="cart-title">
+          <section class="panel cart">
+            <div class="panel-head cart-head"><h2 id="cart-title" tabindex="-1">Your cart</h2><span class="count" id="cart-count">0 items</span></div>
+            <div id="basket" role="status" aria-live="polite"><p class="empty">Loading your cart…</p></div>
+            <div class="cart-total"><span>Total</span><strong id="cart-total">—</strong></div>
+            <div id="checkout" class="checkout" hidden>
+              <button class="primary" id="approve" type="button">Place order</button>
+            </div>
+            <p id="placed" class="placed" role="status" hidden></p>
+          </section>
+          <div class="rail-photo food-photo" aria-hidden="true"></div>
         </aside>
       </div>
     </div>
