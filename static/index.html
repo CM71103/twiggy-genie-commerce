@@ -1,0 +1,9 @@
+﻿<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Genie · Twiggy</title><link rel="stylesheet" href="/style.css"></head><body>
+<header><strong>Twiggy<span>●</span></strong><button id="signout" hidden>Sign out</button></header>
+<main><section id="account"><h1>Meet Genie.</h1><p>Sign in to plan your next meal.</p>
+<form id="auth"><label>Email<input type="email" name="email" required autocomplete="email"></label><label>Password<input type="password" name="password" required></label>
+<fieldset id="profile" hidden><label>City<input name="city"></label><label>Delivery address<input name="address"></label><label>Diet<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-vegetarian</option></select></label><label>Allergens, separated by commas<input name="allergens"></label><label>Default budget (₹)<input name="budget" type="number" min="0" value="500"></label></fieldset>
+<button class="primary" id="submitAuth">Sign in</button><button type="button" id="mode">Create an account</button><p role="alert" id="authError"></p></form></section>
+<div id="workspace" hidden><section class="chat"><h1>Ask Genie.</h1><p>What would you like to eat?</p><div id="messages" role="log" aria-live="polite"></div>
+<form id="compose"><label for="message">Your message</label><div class="inputrow"><input id="message" maxlength="2500" required placeholder="Something spicy under ₹300…"><button class="primary">Send</button></div></form></section>
+<aside><h2>Your cart</h2><div id="basket">No items yet.</div></aside></div></main><script src="/app.js"></script></body></html>
