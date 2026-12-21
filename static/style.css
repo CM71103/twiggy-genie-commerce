@@ -41,7 +41,7 @@ button:disabled { cursor: wait; opacity: .62; }
 
 h1 { font: 500 clamp(3rem, 6vw, 5.5rem)/.98 Georgia, serif; letter-spacing: -.06em; text-wrap: balance; }
 h2 { font-size: 17px; font-weight: 600; }
-.food-photo { background: var(--forest) url("/paneer-hero.webp") center / cover no-repeat; }
+.food-photo { background: var(--forest) url("./paneer-hero.webp") center / cover no-repeat; }
 
 .welcome { display: grid; grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); min-height: min(680px, calc(100svh - 140px)); overflow: hidden; border-radius: var(--panel-radius); background: var(--paper); border: 1px solid var(--line); }
 .welcome-form { padding: clamp(24px, 5vw, 76px); align-self: center; }

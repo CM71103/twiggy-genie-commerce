@@ -37,6 +37,8 @@ Start with search_restaurants, choose a dish_id, then use add_to_cart and view_c
 
 ## Deployment
 
+[Try the GitHub Pages preview](https://cm71103.github.io/twiggy-genie-commerce/). It runs a sample menu and demo checkout in the browser without accounts or real orders. GitHub Pages serves static files. Run the Python service separately for live Genie chat, authentication, and the remote MCP endpoint.
+
 Use one application process and a persistent SQLite volume. The Dockerfile serves port 8000. Mount writable storage at /data, set TWIGGY_ALLOWED_HOSTS to the external hostname, and terminate TLS at the reverse proxy. Import into the same TWIGGY_DB file served by the app. Genie defaults to the loopback MCP URL; set TWIGGY_MCP_URL if the backend runs at a different address. Keep model credentials on the server.
 
 ## Evaluation status

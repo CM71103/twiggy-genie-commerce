@@ -1,0 +1,105 @@
+const el = id => document.getElementById(id);
+const menu = [
+  {name: 'Chilli Paneer', price: 240, minutes: 17},
+  {name: 'Gentle Moong Rice', price: 160, minutes: 12}
+];
+const money = new Intl.NumberFormat('en-IN', {
+  style: 'currency', currency: 'INR', maximumFractionDigits: 0
+});
+let selection;
+
+function message(text, sender = 'genie') {
+  const row = document.createElement('div');
+  row.className = 'bubble ' + sender;
+  row.textContent = text;
+  el('messages').append(row);
+  el('messages').scrollTop = el('messages').scrollHeight;
+}
+
+function showCart() {
+  const line = document.createElement('p');
+  line.className = 'empty';
+  line.textContent = selection ? '1 × ' + selection.name : 'Dishes you choose will appear here.';
+  el('basket').replaceChildren(line);
+  el('cart-count').textContent = selection ? '1 item' : '0 items';
+  el('nav-count').textContent = selection ? '1' : '0';
+  el('cart-total').textContent = money.format(selection?.price ?? 0);
+  el('checkout').hidden = !selection;
+}
+
+function selectDish(dish) {
+  selection = dish;
+  el('placed').hidden = true;
+  showCart();
+  message('I added ' + dish.name + ' to your demo cart.');
+}
+
+function showDishes(dishes) {
+  if (!dishes.length) {
+    message('The sample menu has no dishes under that amount.');
+    return;
+  }
+  message(dishes.length === 1 ? 'Here’s one dish from the sample menu.' : 'Which dish would you like to try?');
+  const choices = document.createElement('ul');
+  choices.className = 'dish-options';
+  choices.setAttribute('aria-label', 'Sample dishes');
+  for (const dish of dishes) {
+    const row = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    const name = document.createElement('strong');
+    name.textContent = dish.name;
+    const details = document.createElement('span');
+    details.textContent = money.format(dish.price) + ' · ' + dish.minutes + ' min';
+    button.append(name, details);
+    button.addEventListener('click', () => selectDish(dish));
+    row.append(button);
+    choices.append(row);
+  }
+  el('messages').append(choices);
+  el('messages').scrollTop = el('messages').scrollHeight;
+}
+
+function respond(text) {
+  message(text, 'user');
+  const request = text.toLowerCase();
+  const budget = request.match(/(?:under|below)\s*₹?\s*(\d+)/);
+  if (budget) {
+    showDishes(menu.filter(dish => dish.price < Number(budget[1])));
+  } else if (/spicy|paneer/.test(request)) {
+    showDishes([menu[0]]);
+  } else if (/mild|rice/.test(request)) {
+    showDishes([menu[1]]);
+  } else if (/within 30|menu|options/.test(request)) {
+    showDishes(menu);
+  } else {
+    message('This preview uses a small sample menu. Try “spicy vegetarian” or “under ₹300”.');
+  }
+}
+
+el('account-nav').hidden = false;
+el('signout').hidden = true;
+el('delivery-city').textContent = 'Interactive preview · Bengaluru';
+el('delivery-city').hidden = false;
+document.querySelector('.order-intro > p').textContent = 'Sample menu only. No accounts or real orders.';
+el('approve').textContent = 'Finish demo checkout';
+el('approve').addEventListener('click', () => {
+  if (!selection) return;
+  selection = null;
+  showCart();
+  el('placed').textContent = 'Demo checkout complete. No order was sent.';
+  el('placed').hidden = false;
+});
+el('starters').addEventListener('click', event => {
+  const button = event.target.closest('button[data-prompt]');
+  if (button) respond(button.dataset.prompt);
+});
+el('compose').addEventListener('submit', event => {
+  event.preventDefault();
+  const text = el('message').value.trim();
+  if (!text) return;
+  el('message').value = '';
+  respond(text);
+});
+showCart();
+message('Try a suggestion below to explore the sample menu and put a dish in your demo cart.');
