@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.responses import FileResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -152,4 +153,11 @@ def commerce_action(action: str, args: dict, uid=Depends(user)):
 initialize()
 app.include_router(genie.router, dependencies=[Depends(user)])
 mcp_server.install(app, authenticate, execute)
+
+
+@app.get("/", include_in_schema=False)
+def genie_home():
+    return FileResponse(ROOT / "static" / "index.html", headers={"Cache-Control": "no-cache"})
+
+
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="genie")
