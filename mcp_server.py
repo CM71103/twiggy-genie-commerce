@@ -83,7 +83,12 @@ async def search_restaurants(query: str | None = None, cuisine: str | None = Non
                              max_eta: int | None = None, min_spice: int | None = None,
                              max_spice: int | None = None, diet: str | None = None,
                              allergens: list[str] | None = None) -> Search:
-    """Search the user's city for restaurants with dishes satisfying all filters."""
+    """Find open restaurants and eligible dishes in the user's city.
+
+    The saved diet and allergies apply automatically. Query is a literal name or cuisine
+    substring. Omit it when searching for any eligible dish. Diet values are veg, jain,
+    eggetarian and nonveg. Use min_spice and max_spice for the 0–5 spice scale.
+    """
     return await invoke("search_restaurants", locals(), Search)
 
 

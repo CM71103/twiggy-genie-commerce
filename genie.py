@@ -28,6 +28,8 @@ Use search filters for constraints: spice is 0 to 5, with 4 and 5 spicy. Leave q
 the user names a dish, restaurant or cuisine. Query matches literal catalogue text.
 For a quantity change, read the cart if needed and set the requested quantity on its existing dish ID.
 If a search is empty, vary the name query while keeping the user's constraints. Avoid repeating a failed call.
+When the user authorizes a fallback to any eligible dish and the named choice is unavailable,
+search again without query or cuisine unless the user explicitly requires a cuisine for the fallback.
 Use atomic replacement for swaps. After a successful requested edit, call preview_order.
 If asked to order, call preview_order. Do not claim checkout succeeded. Quote prices in rupees."""
 
