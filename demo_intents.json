@@ -1,5 +1,30 @@
 [
   {
+    "id": "demo-budget-only-asks-before-adding",
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 500},
+    "turns": [
+      {
+        "message": "Order something under ₹300.",
+        "cart": {},
+        "reply_pattern": "in the mood for",
+        "ordered": false
+      },
+      {
+        "message": "Something spicy.",
+        "cart": {},
+        "must_call": ["search_restaurants"],
+        "reply_pattern": "Chilli Paneer",
+        "ordered": false
+      },
+      {
+        "message": "Add the Chilli Paneer.",
+        "cart": {"chilli-paneer": 1},
+        "must_call": ["add_to_cart", "preview_order"],
+        "ordered": false
+      }
+    ]
+  },
+  {
     "id": "demo-budget-edit-and-checkout",
     "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 300},
     "turns": [
