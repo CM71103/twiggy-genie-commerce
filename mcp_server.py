@@ -5,6 +5,7 @@ from contextvars import ContextVar
 from typing import Literal
 
 from fastapi.responses import JSONResponse
+from jsonschema import Draft202012Validator
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
 from pydantic import BaseModel
@@ -19,6 +20,7 @@ server = FastMCP("Twiggy", stateless_http=True, json_response=True,
                      allowed_origins=[f"{scheme}://{host}" for scheme in ("http","https") for host in hosts]))
 identity = ContextVar("twiggy_identity")
 _execute = None
+_input_validators = {}
 
 
 class Dish(BaseModel):
@@ -139,8 +141,20 @@ async def cancel_order(order_id: str) -> Order:
 
 @asynccontextmanager
 async def lifespan(app):
+    _input_validators.update({
+        tool.name: Draft202012Validator(tool.inputSchema)
+        for tool in await server.list_tools()
+    })
     async with server.session_manager.run():
         yield
+
+
+def validate_rest_args(action, args):
+    validator = _input_validators.get(action)
+    if validator is None:
+        raise ValueError("Unknown tool")
+    if not validator.is_valid(args):
+        raise ValueError("Invalid arguments for " + action)
 
 
 def install(app, authenticate, execute):

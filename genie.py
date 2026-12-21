@@ -9,7 +9,7 @@ import os
 import re
 
 import httpx
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Response
 from fastapi.responses import StreamingResponse
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from mcp import ClientSession
@@ -164,11 +164,13 @@ async def run(session, state, message):
         reply = f"Your updated total is ₹{preview['total']}. Reply yes to place the order."
         state.history.append({"role":"assistant", "content":reply})
         yield event("reply", reply)
+        yield event("checkout", {"additional_confirmation": False})
         return
     if yes and previous:
         if previous.get("high") and not previous.get("again"):
             state.pending = dict(previous, again=True)
             yield event("reply", "This order exceeds ₹2,000. Please reply yes again to confirm the total.")
+            yield event("checkout", {"additional_confirmation": True})
             return
         args = {"confirmation_id": previous["id"]}
         if previous.get("again"):
@@ -220,13 +222,13 @@ async def run(session, state, message):
                     yield event("reply", reply)
                     return
             if name == "preview_order" and not failed and data.get("confirmation_id"):
-                cart = data.get("cart", data)
-                total = cart.get("total", data.get("total", 0))
-                state.pending = {"id":data["confirmation_id"],"high":total > 2000}
-                yield event("cart", cart)
+                total = data["total"]
+                state.pending = {"id": data["confirmation_id"], "high": data["requires_extra_confirmation"]}
+                yield event("cart", {"items": data["items"], "total": total})
                 reply = f"Your cart totals ₹{total}. Reply yes to place this order."
                 state.history.append({"role":"assistant","content":reply})
                 yield event("reply", reply)
+                yield event("checkout", {"additional_confirmation": False})
                 return
             if name in {"search_restaurants","get_menu"} and not failed:
                 choices = data.get("dishes", []) or [
@@ -267,10 +269,17 @@ async def chat(turn: Turn, auth: HTTPAuthorizationCredentials = Depends(bearer))
     return StreamingResponse(stream(), media_type="application/x-ndjson", headers={"Cache-Control":"no-store"})
 
 @router.get("/api/genie/cart")
-async def cart_panel(auth: HTTPAuthorizationCredentials = Depends(bearer)):
-    async with streamablehttp_client(os.getenv("TWIGGY_MCP_URL","http://127.0.0.1:8000/mcp"),
-               headers={"Authorization":"Bearer " + auth.credentials}) as (reader, writer, _):
-        async with ClientSession(reader, writer) as session:
-            await session.initialize()
-            data, _ = await invoke(session, "view_cart", {})
-            return data
+async def cart_panel(response: Response, auth: HTTPAuthorizationCredentials = Depends(bearer)):
+    try:
+        async with streamablehttp_client(os.getenv("TWIGGY_MCP_URL","http://127.0.0.1:8000/mcp"),
+                   headers={"Authorization":"Bearer " + auth.credentials}) as (reader, writer, _):
+            async with ClientSession(reader, writer) as session:
+                await session.initialize()
+                data, failed = await invoke(session, "view_cart", {})
+    except Exception as error:
+        logging.getLogger(__name__).exception("Genie cart could not reach commerce")
+        raise HTTPException(502, "Cart is unavailable. Please try again.") from error
+    if failed:
+        raise HTTPException(502, "Cart is unavailable. Please try again.")
+    response.headers["Cache-Control"] = "no-store"
+    return data

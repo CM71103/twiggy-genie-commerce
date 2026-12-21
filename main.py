@@ -143,12 +143,13 @@ def execute(uid, name, args):
 @app.post("/api/commerce/{action}")
 def commerce_action(action: str, args: dict, uid=Depends(user)):
     try:
+        mcp_server.validate_rest_args(action, args)
         return execute(uid, action, args)
     except (ValueError, KeyError) as exc:
         raise HTTPException(400, str(exc))
 
 
 initialize()
-app.include_router(genie.router)
+app.include_router(genie.router, dependencies=[Depends(user)])
 mcp_server.install(app, authenticate, execute)
 app.mount("/", StaticFiles(directory=ROOT / "static", html=True), name="genie")
