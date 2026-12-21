@@ -42,4 +42,7 @@ Use one application process and a persistent SQLite volume. The Dockerfile serve
 ## Evaluation status
 
 The challenge catalogue and the 40 official sample intents have not been supplied. Official task success, constraint violations, average tool calls, latency and cost are unmeasured. Development checks do not count toward the required 25 official cases.
- Ready the evaluation cases and run the command documented in [EVALS.md](EVALS.md).
+
+In a live Gemini 2.5 Flash smoke run on the fictional catalogue, 2 of 3 cases passed with 0 observed constraint violations. Genie averaged 6.67 traced tool calls and 13.23 seconds per case. The provider did not report USD cost. Its rate limit interrupted the closed-restaurant fallback case. A separate MCP test verified that the backend rejects dishes from closed restaurants.
+
+Development smoke cases and instructions for running the official inputs are in [EVALS.md](EVALS.md).

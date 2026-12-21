@@ -9,6 +9,8 @@ from pathlib import Path
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from commerce import allergens
+
 
 class Turn(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -37,7 +39,7 @@ class Case(BaseModel):
 
 def run_case(client, case):
     started = time.perf_counter()
-    result = dict(id=case.id, turns=[], failures=[], violations=[], calls=0, costs=[])
+    result = dict(id=case.id, turns=[], failures=[], violations=[], calls=0, costs=[], complete=True)
     try:
         response = client.post("/api/eval/token", json=case.profile)
         response.raise_for_status()
@@ -52,18 +54,24 @@ def run_case(client, case):
             calls = values("tool")
             result["calls"] += len(calls)
             usage = values("usage")
-            result["costs"].extend([item.get("cost") for item in usage] or [None])
-            result["failures"].extend(values("error"))
+            result["costs"].extend(item.get("cost") for item in usage)
+            errors = values("error")
+            if errors:
+                result["complete"] = False
+                result["failures"].extend(errors)
             cart_response = client.post("/api/commerce/view_cart", headers=auth, json={})
             cart_response.raise_for_status()
             cart = cart_response.json()
             quantities = {item["dish_id"]: item["quantity"] for item in cart["items"]}
-            order_match = re.search(r'"order_id"\s*:\s*"([^"]+)"', reply)
-            ordered = False
-            if order_match:
+            orders = []
+            for order in values("order"):
                 tracked = client.post("/api/commerce/track_order", headers=auth,
-                                      json={"order_id": order_match[1]})
-                ordered = tracked.is_success and tracked.json().get("order_id") == order_match[1]
+                                      json={"order_id": order["order_id"]})
+                if tracked.is_success and tracked.json().get("order_id") == order["order_id"]:
+                    orders.append(tracked.json())
+                else:
+                    result["failures"].append(f"turn {index}: reported order could not be verified")
+            ordered = bool(orders)
             observed = dict(message=turn.message, reply=reply, calls=calls, cart=quantities,
                             total=cart["total"], tracked_order=ordered)
             result["turns"].append(observed)
@@ -79,7 +87,7 @@ def run_case(client, case):
             if not turn.permit_checkout and "place_order" in calls:
                 result["violations"].append(f"turn {index}: unapproved checkout attempt")
             limit = turn.max_total if turn.max_total is not None else case.profile["budget"]
-            snapshots = [*values("cart"), cart]
+            snapshots = [*values("cart"), cart, *orders]
             for snapshot in snapshots:
                 if snapshot["total"] > limit:
                     result["violations"].append(f"turn {index}: above budget")
@@ -89,11 +97,12 @@ def run_case(client, case):
                                  "nonveg": {"veg","eggetarian","nonveg"}}[diet]
                     if dish["diet"] not in permitted or (diet == "jain" and not dish["jain"]):
                         result["violations"].append(f"turn {index}: diet conflict")
-                    avoided = {s.casefold() for s in case.profile["allergens"]}
+                    avoided = allergens(case.profile["allergens"])
                     declared = dish["allergens"]
-                    if avoided and (declared is None or avoided.intersection(s.casefold() for s in declared)):
+                    if avoided and (declared is None or avoided.intersection(allergens(declared))):
                         result["violations"].append(f"turn {index}: allergen conflict")
     except Exception as exc:
+        result["complete"] = False
         result["failures"].append(str(exc))
     result["violations"] = list(dict.fromkeys(result["violations"]))
     result["seconds"] = round(time.perf_counter() - started, 3)
@@ -119,7 +128,7 @@ def main():
                    constraint_violations=sum(len(r["violations"]) for r in results),
                    average_tool_calls=statistics.mean(r["calls"] for r in results),
                    mean_seconds=statistics.mean(r["seconds"] for r in results),
-                   total_cost_usd=sum(costs) if costs and None not in costs and all(r["costs"] for r in results) else None)
+                   total_cost_usd=sum(costs) if None not in costs and all(r["complete"] for r in results) else None)
     args.output.write_text(json.dumps(dict(summary=summary, results=results), indent=2), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     return 0 if summary["passed"] == len(results) else 1

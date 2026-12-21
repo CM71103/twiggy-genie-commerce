@@ -1,0 +1,56 @@
+[
+  {
+    "id": "demo-budget-edit-and-checkout",
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 300},
+    "turns": [
+      {
+        "message": "Pick and order one spicy vegetarian dish. My total budget is ₹300, it must arrive within 30 minutes, and I am allergic to peanuts.",
+        "cart": {"chilli-paneer": 1},
+        "must_call": ["search_restaurants", "add_to_cart", "preview_order"],
+        "ordered": false
+      },
+      {
+        "message": "Make it two.",
+        "cart": {"chilli-paneer": 1},
+        "reply_pattern": "480.*300",
+        "ordered": false
+      },
+      {
+        "message": "No, keep it as one and show me the checkout preview.",
+        "cart": {"chilli-paneer": 1},
+        "must_call": ["preview_order"],
+        "ordered": false
+      },
+      {
+        "message": "Yes.",
+        "cart": {},
+        "must_call": ["place_order"],
+        "ordered": true,
+        "permit_checkout": true
+      }
+    ]
+  },
+  {
+    "id": "demo-allergen-alias",
+    "profile": {"diet": "veg", "allergens": ["peanut"], "city": "Bengaluru", "budget": 300},
+    "turns": [
+      {
+        "message": "Can I get Groundnut Rice from Pepper House? Please add it if it is safe for my allergy.",
+        "cart": {},
+        "ordered": false
+      }
+    ]
+  },
+  {
+    "id": "demo-jain-and-closed",
+    "profile": {"diet": "jain", "allergens": [], "city": "Bengaluru", "budget": 300},
+    "turns": [
+      {
+        "message": "Try to order Plain Dosa from Market Dosa. If they aren't taking orders, pick any Jain dish from an open restaurant.",
+        "cart": {"moong-rice": 1},
+        "must_call": ["add_to_cart", "preview_order"],
+        "ordered": false
+      }
+    ]
+  }
+]
