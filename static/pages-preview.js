@@ -7,6 +7,7 @@ const money = new Intl.NumberFormat('en-IN', {
   style: 'currency', currency: 'INR', maximumFractionDigits: 0
 });
 let selection;
+let budgetLimit = Infinity;
 
 function message(text, sender = 'genie') {
   const row = document.createElement('div');
@@ -28,6 +29,10 @@ function showCart() {
 }
 
 function selectDish(dish) {
+  if (dish.price >= budgetLimit) {
+    message(dish.name + ' is above your current demo budget. Choose another dish.');
+    return;
+  }
   selection = dish;
   el('placed').hidden = true;
   showCart();
@@ -35,6 +40,7 @@ function selectDish(dish) {
 }
 
 function showDishes(dishes) {
+  dishes = dishes.filter(dish => dish.price < budgetLimit);
   if (!dishes.length) {
     message('The sample menu has no dishes under that amount.');
     return;
@@ -64,14 +70,15 @@ function respond(text) {
   message(text, 'user');
   const request = text.toLowerCase();
   const budget = request.match(/(?:under|below)\s*₹?\s*(\d+)/);
-  if (budget) {
-    showDishes(menu.filter(dish => dish.price < Number(budget[1])));
-  } else if (/spicy|paneer/.test(request)) {
+  if (budget) budgetLimit = Number(budget[1]);
+  if (/spicy|paneer/.test(request)) {
     showDishes([menu[0]]);
   } else if (/mild|rice/.test(request)) {
     showDishes([menu[1]]);
   } else if (/within 30|menu|options/.test(request)) {
     showDishes(menu);
+  } else if (budget) {
+    message('What are you in the mood for? Try something spicy or mild.');
   } else {
     message('This preview uses a small sample menu. Try “spicy vegetarian” or “under ₹300”.');
   }
