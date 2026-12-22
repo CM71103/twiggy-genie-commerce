@@ -73,7 +73,7 @@ def allergens(values):
     groups = {"peanut": ["groundnut","peanuts","groundnuts"], "milk":["dairy","lactose"],
               "egg":["eggs"],"tree nut":["tree nuts","cashew","almond","walnut","pistachio","cashews","almonds","walnuts","pistachios"],
               "soy":["soya","soybean"],"wheat":["gluten"]}
-    names = {norm(x) for x in values}
+    names = {norm(x).replace("_", " ").replace("-", " ") for x in values}
     for group, variants in groups.items():
         if names.intersection([group,*variants]):
             names.add(group)
@@ -307,12 +307,18 @@ def run(db, user_id, profile, name, args):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Import a normalized Twiggy JSON catalogue into MongoDB")
+    parser = argparse.ArgumentParser(description="Import the official Twiggy ZIP or a normalized JSON catalogue")
     parser.add_argument("catalogue", type=Path)
     options = parser.parse_args()
     db = connect()
     try:
         initialize(db)
-        import_catalogue(db, json.loads(options.catalogue.read_text(encoding="utf-8-sig")))
+        if options.catalogue.suffix.lower() == ".zip":
+            from dataset import official_catalogue
+
+            data = official_catalogue(options.catalogue)
+        else:
+            data = json.loads(options.catalogue.read_text(encoding="utf-8-sig"))
+        import_catalogue(db, data)
     finally:
         db.client.close()

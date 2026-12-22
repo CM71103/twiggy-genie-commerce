@@ -1,6 +1,27 @@
 # Running the official intent evaluation
 
-Start Twiggy with an imported catalogue and configured model. Map the supplied sample intents into a JSON array. Preserve their expected outcomes, use stable dish IDs from the corresponding catalogue, and use a separate entry for each intent. Each entry creates a fresh user. Turns in one entry share that user's conversation and cart.
+Twiggy accepts the official v1 ZIP directly. Start Mastra and MongoDB as described in the README. In a fresh shell, select an isolated database, import the archive, then start the app.
+
+```powershell
+$env:TWIGGY_MONGO_DB = "twiggy_official_v1"
+$env:TWIGGY_MCP_URL = "http://127.0.0.1:8004/mcp"
+python commerce.py PATH_TO_OFFICIAL_ZIP
+python -m uvicorn main:app --host 127.0.0.1 --port 8004
+```
+
+Run the official cases from another shell. Omit `--limit` to run all 40. A run needs at least 25 unique cases unless `--smoke` is passed.
+
+```powershell
+python evaluate.py PATH_TO_OFFICIAL_ZIP --base-url http://127.0.0.1:8004 --workers 3 --output official-eval-v1.json
+```
+
+Each official request is sent verbatim with a fresh user. Missing profile budgets default to ₹500, the signup default. The runner checks cart and order snapshots for diet, allergen and budget constraints. It uses checkout events for confirmation checks and conservative text heuristics for clarifications and refusals. For the high-value intent, it can accept a pending budget exception and one checkout confirmation to check for the extra prompt. It does not grant final high-value approval. Report these scores as automated signals. The runner does not grade every claim in free-form recommendations. Provider failures count as failed cases and are reported separately as incomplete.
+
+Use `--estimate-rates INPUT OUTPUT` to estimate USD cost from observed token counts at a specified price per million tokens. This is separate from billed cost, which remains unknown when the provider does not report it.
+
+If the model provider limits requests per minute, set `MASTRA_MIN_STEP_INTERVAL_MS` on the Mastra process to pace its steps. For example, 4500 spaces starts far enough apart to stay below 15 requests per minute from this process. Pass `--resume PREVIOUS_REPORT.json` with the same inputs to reuse completed cases and retry only incomplete ones. The report retains prior incomplete attempts and includes their observed token use in the estimated cost. Mean latency and tool calls refer to each case's final attempt.
+
+Custom regression cases can also be supplied as a JSON array with stable dish IDs. Each entry creates a fresh user. Turns in one entry share that user's conversation and cart.
 
 This illustrative entry shows the file format. The names and IDs are placeholders.
 

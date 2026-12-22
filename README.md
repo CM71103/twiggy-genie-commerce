@@ -13,6 +13,13 @@ docker compose exec web python commerce.py demo_catalogue.json
 
 Open http://127.0.0.1:8000 to register and chat. The API, checkout and external MCP clients can run independently of Gemini. The demo has two fictional restaurants and seven dishes in Bengaluru.
 
+When you have the challenge archive, import it in place of the demo. The importer keeps the official restaurant and dish IDs and uses the JSON files from the ZIP.
+
+~~~powershell
+docker compose cp PATH_TO_OFFICIAL_ZIP web:/tmp/twiggy_genie_v1.zip
+docker compose exec web python commerce.py /tmp/twiggy_genie_v1.zip
+~~~
+
 ## Ordering features
 
 - **Live tracking** appears in chat after checkout. The browser subscribes to an authenticated event stream and reconnects when needed.
@@ -69,7 +76,7 @@ Keep MongoDB and Mastra on a private network. Use a persistent MongoDB replica s
 
 ## Evaluation status
 
-The challenge catalogue and the 40 official sample intents have not been supplied. Official task success, constraint violations, average tool calls, latency and cost are unmeasured. Development checks do not count toward the required 25 official cases.
+The official v1 archive contains 120 restaurants, 3,000 dishes and 40 sample intents. The evaluation runner reads those intents directly. Development checks do not count toward the required 25 official cases.
 
 The Gemini 2.5 Flash smoke run on LangGraph, Mastra, and MongoDB passed all 4 fictional demo cases with 0 observed constraint violations. Genie averaged 6.5 traced tool calls and 19.95 seconds per case. USD cost was unavailable from the provider. A separate MongoDB concurrency check confirmed that two simultaneous attempts with the same checkout confirmation created exactly one order.
 

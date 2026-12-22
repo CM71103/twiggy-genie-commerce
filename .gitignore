@@ -4,3 +4,4 @@ __pycache__/
 .env
 .local-mongo/
 node_modules/
+official-eval-*.json

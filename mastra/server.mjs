@@ -18,6 +18,16 @@ const allowedTools = new Set([
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
   'preview_order', 'track_order', 'cancel_order',
 ]);
+const minStepInterval = Math.max(0, Number(process.env.MASTRA_MIN_STEP_INTERVAL_MS) || 0);
+let nextStepAt = 0;
+
+async function paceModelStep() {
+  if (!minStepInterval) return;
+  const now = Date.now();
+  const start = Math.max(now, nextStepAt);
+  nextStepAt = start + minStepInterval;
+  if (start > now) await new Promise(resolve => setTimeout(resolve, start - now));
+}
 
 function readPayload(request) {
   return new Promise((resolve, reject) => {
@@ -79,6 +89,8 @@ async function serve(request, response) {
       description: tool.description,
       inputSchema: jsonSchema(tool.schema),
     })]));
+    await paceModelStep();
+    if (controller.signal.aborted) return;
     const output = await agent.stream(messages, { clientTools, maxSteps: 1, abortSignal: controller.signal });
     let text = '';
     const calls = [];

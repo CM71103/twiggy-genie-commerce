@@ -27,6 +27,7 @@ services:
       MASTRA_HOST: 0.0.0.0
       GEMINI_API_KEY: ${GEMINI_API_KEY:-}
       GENIE_MASTRA_MODEL: ${GENIE_MASTRA_MODEL:-google/gemini-2.5-flash}
+      MASTRA_MIN_STEP_INTERVAL_MS: ${MASTRA_MIN_STEP_INTERVAL_MS:-0}
   web:
     build: .
     depends_on:
