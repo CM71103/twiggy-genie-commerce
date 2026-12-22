@@ -148,18 +148,23 @@ def localize(language, english, hinglish):
     return hinglish if language == "hinglish" else english
 
 
-def checkout_preview(state, preview, language):
+def checkout_preview(state, preview, language, recommendation=None):
     total = preview["total"]
     state.pending = {"id": preview["confirmation_id"], "high": preview["requires_extra_confirmation"]}
     yield event("cart", {"items": preview["items"], "total": total})
-    reply = localize(language, f"Your cart totals ₹{total}. Reply yes to place this order.",
-                     f"Cart ka total ₹{total} hai. Order place karne ke liye haan bolo.")
+    reply = localize(language, f"Your cart totals ₹{total:g}. Reply yes to place this order.",
+                     f"Cart ka total ₹{total:g} hai. Order place karne ke liye haan bolo.")
+    if recommendation:
+        d = recommendation
+        summary = f"{d['quantity']} × {d['name']} · {d['restaurant']} · {d['eta']} min."
+        reply = summary + " " + reply + localize(language, " You can also ask for a change.", " Change bhi kar sakte ho.")
     state.history.append({"role": "assistant", "content": reply})
     yield event("reply", reply)
     yield event("checkout", {"additional_confirmation": False})
 
 
 def update_order_constraints(state, message):
+    message = " ".join(message.split())
     budget = REQUEST_BUDGET.search(message)
     if budget:
         state.budget = int(budget[1].replace(",", ""))
@@ -209,7 +214,63 @@ def offered_dishes(data, filters, cart, quantity, restrict_restaurant=None):
     ]
 
 
-async def select_offer(session, state, dish_id, language, default_budget):
+def budget_only(message):
+    text = " ".join(message.split())
+    return bool((BUDGET_MARKER.search(text) and BUDGET_ONLY.fullmatch(text))
+                or HINGLISH_BUDGET.fullmatch(text))
+
+
+def quantified_dish(message):
+    """Recognize plain dish requests with a quantity, leaving complex requests to the model."""
+    count = r"(?:[1-9][0-9]?|one|two|three|four|five|ten)"
+    dish = r"([a-z]+(?: [a-z]+){1,5})"
+    text = " ".join(message.casefold().split()).rstrip(".!")
+    text = re.sub(r" for (?:the |my |our )?(?:office|team|family|party)$", "", text)
+    match = (re.fullmatch(rf"(?:order |add |get me )?{dish} for {count}", text)
+             or re.fullmatch(rf"(?:order|add|get me) {count} {dish}", text))
+    if not match:
+        return None
+    name = re.sub(r"biryanis$", "biryani", match[1])
+    if re.search(r"\b(no|without|avoid|show|find|options|any|or|and|not|skip|cancel|remove|instead)\b", name):
+        return None
+    return name
+
+
+def rank_matches(choices, name):
+    def matches(dish):
+        base = re.sub(r" \((regular|special|large|combo)\)$", "", dish["name"].casefold())
+        return base in {name, "hyderabadi " + name}
+
+    def rank(dish):
+        variant = dish["name"].casefold().endswith(("(combo)", "(large)", "(special)"))
+        return variant, -dish["rating"], dish["eta"], dish["price"], dish["dish_id"]
+
+    return sorted(filter(matches, choices), key=rank)
+
+
+DISH_TERMS = {"chicken", "paneer", "mutton", "prawn", "fish", "egg", "tofu",
+              "biryani", "dosa", "pizza", "noodles", "roll", "paratha", "rice"}
+
+
+def related_dishes(choices, name):
+    terms = set(name.split()) & DISH_TERMS
+    if "biryani" in terms:
+        terms.add("rice")
+    unique = {}
+    for dish in sorted(choices, key=lambda d: (-d["rating"], d["eta"], d["price"])):
+        base = dish["name"].casefold().split(" (")[0]
+        if terms.intersection(base.split()):
+            unique.setdefault(base, dish)
+    return list(unique.values())[:4]
+
+
+def offer_cards(state, dishes):
+    state.offers = {d["dish_id"]: dict(d, expires=time.monotonic() + 300) for d in dishes}
+    return [{key: d[key] for key in ("dish_id", "name", "price", "eta", "restaurant", "quantity")}
+            for d in dishes]
+
+
+async def select_offer(session, state, dish_id, language, default_budget, *, recommended=False):
     state.pending = None
     offer = state.offers.get(dish_id)
     if offer is None or offer["expires"] <= time.monotonic():
@@ -221,6 +282,9 @@ async def select_offer(session, state, dish_id, language, default_budget):
         yield event("reply", "I couldn’t check the cart. Try reviewing it before adding a dish.")
         return
     filters = constrain_search(offer["filters"], state, cart, default_budget)
+    if recommended and cart["items"]:
+        yield event("reply", "Your cart changed. Please review it before adding another dish.")
+        return
     # Match the original dish by ID within a fresh eligible search.
     results, failed = await invoke(session, "search_restaurants", filters)
     matches = [
@@ -246,7 +310,7 @@ async def select_offer(session, state, dish_id, language, default_budget):
     if failed:
         yield event("reply", "The dish was added, but checkout needs a fresh preview. Select Review order.")
         return
-    for item in checkout_preview(state, preview, language):
+    for item in checkout_preview(state, preview, language, offer if recommended else None):
         yield item
 
 
@@ -262,8 +326,7 @@ async def handle_confirmation(session, state, message, language):
             for item in checkout_preview(state, preview, language):
                 yield item
         return
-    if ((BUDGET_MARKER.search(normalized_message) and BUDGET_ONLY.fullmatch(normalized_message))
-            or HINGLISH_BUDGET.fullmatch(normalized_message)):
+    if budget_only(normalized_message):
         reply = localize(
             language, "What are you in the mood for? Tell me a cuisine or a dish you like, and I’ll show you options within your budget.",
             "Aaj kya khane ka mann hai? Koi dish ya cuisine batao, main budget mein options dikhaunga.",
@@ -391,6 +454,37 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     if failed:
         emit(event("reply", "I couldn’t check your cart. Please try again."))
         return {"route": "done"}
+    name = quantified_dish(turn["message"])
+    # A budget-only clarification carries no extra preferences beyond the stored cap.
+    # Leave richer histories to the model so earlier preferences are respected.
+    previous = [m["content"] for m in conversation.history if m["role"] == "user"][:-1]
+    if name and not cart["items"] and all(map(budget_only, previous)):
+        filters = constrain_search({"query": name}, conversation, cart, turn["default_budget"])
+        emit(event("tool", "search_restaurants"))
+        data, failed = await invoke(session, "search_restaurants", filters)
+        if not failed:
+            exact = rank_matches(offered_dishes(data, filters, cart, conversation.quantity), name)
+            if exact:
+                offer_cards(conversation, exact[:1])
+                async for item in select_offer(session, conversation, exact[0]["dish_id"], turn["language"],
+                                               turn["default_budget"], recommended=True):
+                    emit(item)
+                return {"route": "done"}
+            if set(name.split()) & DISH_TERMS:
+                filters.pop("query")
+                emit(event("tool", "search_restaurants"))
+                data, failed = await invoke(session, "search_restaurants", filters)
+                if not failed:
+                    alternatives = related_dishes(offered_dishes(data, filters, cart, conversation.quantity), name)
+                    reply = localize(turn["language"],
+                        f"I couldn’t find {name} for {conversation.quantity} within your preferences and budget. "
+                        + ("Would you like one of these instead?" if alternatives else "Which other dish would you like?"),
+                        f"{name.title()} aapke budget aur preferences mein nahi mili. Koi aur dish try karein?")
+                    conversation.history.append({"role": "assistant", "content": reply})
+                    emit(event("reply", reply))
+                    if alternatives:
+                        emit(event("options", offer_cards(conversation, alternatives)))
+                    return {"route": "done"}
     return {
         "route": "model", "tools": tools, "choices": [], "steps": 0, "searched": False,
         "named_miss": False, "cart": cart,
@@ -417,13 +511,7 @@ async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
     if turn["choices"]:
         draft = reply.casefold() if isinstance(reply, str) else ""
         ranked = sorted(turn["choices"], key=lambda dish: dish["name"].casefold() not in draft)
-        options = [
-            {field: dish[field] for field in ("dish_id", "name", "price", "eta", "restaurant", "quantity")}
-            for dish in ranked[:4]
-        ]
-        conversation.offers = {
-            dish["dish_id"]: dict(dish, expires=time.monotonic() + 300) for dish in ranked[:4]
-        }
+        options = offer_cards(conversation, ranked[:4])
         reply = localize(turn["language"], "Choose a dish to add it and review the order.",
                          "Dish choose karo, phir cart aur checkout total review karo.")
         if turn["named_miss"]:

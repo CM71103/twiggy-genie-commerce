@@ -20,6 +20,10 @@ ETA combines preparation time with travel distance at a simulated 20 km/h. When 
 
 LangGraph routes each turn between a deterministic approval step, a model step, and execution over MCP. Mastra streams one Gemini step at a time from a private service. It receives tool schemas with no execution handlers and has no commerce credentials. LangGraph excludes placement from the tool list and only invokes it from explicit approval logic. Genie asks a focused question if the item or requested edit is ambiguous. Catalogue descriptions do not enter the model context.
 
+For a plain named dish and quantity with an empty cart, Genie can prepare a preview directly through MCP. This path handles an initial request or a follow-up to a budget-only clarification. It divides the remaining budget by quantity, verifies the dish name independently of restaurant and cuisine matches, and prefers standard portions, then higher dish ratings, shorter ETA and lower price. It rechecks the offer before adding. A recommendation still needs explicit checkout approval.
+
+When a recognized dish is unavailable, Genie can offer distinct alternatives sharing an ingredient or dish type. Choosing a substitute is a separate customer action. More complex conversations retain model orchestration so prior preferences can inform the next step.
+
 ## Group carts, preferences and live tracking
 
 Group links use an expiring, hashed capability on the owner’s user document. A guest request resolves the capability and updates the same cart in one transaction using existing eligibility and budget checks. It cannot produce an order confirmation. Placement consumes the cart and closes the invite in the same transaction.

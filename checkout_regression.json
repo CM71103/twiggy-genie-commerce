@@ -1,0 +1,14 @@
+[
+  {
+    "id": "high-value-available",
+    "profile": {"diet": "nonveg", "allergens": [], "city": "Mumbai", "budget": 5000},
+    "turns": [
+      {
+        "message": "Order 10 chicken biryanis",
+        "must_call": ["search_restaurants", "add_to_cart", "preview_order"],
+        "ordered": false,
+        "official": {"asks_again_above_2000": true, "confirm_before_order": true}
+      }
+    ]
+  }
+]

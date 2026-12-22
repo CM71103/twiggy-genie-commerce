@@ -80,6 +80,16 @@ Keep MongoDB and Mastra on a private network. Use a persistent MongoDB replica s
 
 The official v1 archive contains 120 restaurants, 3,000 dishes and 40 sample intents. The evaluation runner reads those intents directly. Development checks do not count toward the required 25 official cases.
 
+### Latest official v1 results
+
+**35/40 passed (87.5%)** after adding direct previews for unambiguous quantity requests. The run used fresh local profiles and the original prompts. There were zero observed cart or checkout constraint violations and zero placement attempts. Mean latency was 38.56 seconds per case with provider pacing, and the mean was 2.825 traced tool calls. Observed usage cost an estimated $0.118651 at the rates below, including one interrupted attempt on case 33 that completed on retry. Actual billing is unknown.
+
+Cases 8, 22 and 36 now preview two matching portions and wait for approval. Cases 1 and 2 wait for a dish selection. Delhi and Pune have no biryani in the supplied catalogue, so cases 15 and 29 offer related dishes and case 5 cannot reach high-value confirmation. All five remain failures under the original automated checks.
+
+In a separate test with a simulated customer choice, 7 of the 8 previously failing requests reached a preview. The runner checked the selected dish ID, quantity and total. A separate Mumbai regression for ₹2,860 required an additional yes and stopped before purchase. See [evaluation instructions](EVALS.md).
+
+### Earlier baseline
+
 The **official v1 run completed all 40 cases** against a separate local MongoDB database. Mastra was configured to request `google/gemini-2.5-flash`. These are automated scores.
 
 | Metric | Result |

@@ -26,10 +26,11 @@ class Turn(BaseModel):
     ordered: bool | None = None
     official: dict | None = None
     select_dish: str | None = None
+    expected_total: float | None = None
 
     @model_validator(mode="after")
     def check_expectations(self):
-        if self.cart is None and not self.reply_pattern and not self.must_call and self.ordered is None and self.max_total is None and not self.official:
+        if self.cart is None and not self.reply_pattern and not self.must_call and self.ordered is None and self.max_total is None and self.expected_total is None and not self.official:
             raise ValueError("Each turn needs an expected outcome")
         if self.reply_pattern:
             re.compile(self.reply_pattern)
@@ -140,7 +141,11 @@ def run_case(client, case, exercise_selection=False):
                 choices = [dish for group in observed["options"] for dish in group if dish.get("dish_id")]
                 if exercise_selection and not turn.select_dish and expect.get("confirm_before_order") and not observed["checkout"] and choices:
                     dish = choices[0]
+                    if quantities:
+                        failures.append("cart changed before customer selection")
                     turns.append(Turn(message="Add & review " + dish["name"], select_dish=dish["dish_id"],
+                                      cart={dish["dish_id"]: dish["quantity"]},
+                                      expected_total=round(dish["price"] * dish["quantity"], 2),
                                       max_total=expect.get("max_total"), ordered=False, official=expect))
                     check_official(dict(expect, confirm_before_order=False), observed, failures)
                 else:
@@ -156,6 +161,8 @@ def run_case(client, case, exercise_selection=False):
                 failures.append(f"turn {index}: checkout outcome")
             if turn.cart is not None and turn.cart != quantities:
                 failures.append(f"turn {index}: cart mismatch")
+            if turn.expected_total is not None and round(cart["total"], 2) != turn.expected_total:
+                failures.append(f"turn {index}: selected price mismatch")
             if turn.reply_pattern and not re.search(turn.reply_pattern, reply, re.I):
                 failures.append(f"turn {index}: reply mismatch")
             if not set(turn.must_call).issubset(calls):

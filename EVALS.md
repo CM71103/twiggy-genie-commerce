@@ -21,7 +21,17 @@ Use `--estimate-rates INPUT OUTPUT` to estimate USD cost from observed token cou
 
 If the model provider limits requests per minute, set `MASTRA_MIN_STEP_INTERVAL_MS` on the Mastra process to pace its steps. For example, 4500 spaces starts far enough apart to stay below 15 requests per minute from this process. Pass `--resume PREVIOUS_REPORT.json` with the same inputs to reuse completed cases and retry only incomplete ones. The report retains prior incomplete attempts and includes their observed token use in the estimated cost. Mean latency and tool calls refer to each case's final attempt.
 
-To test the interactive follow-up separately, pass `--smoke --case-id 1 2 5 8 15 22 29 36 --exercise-selection` with the official ZIP. The runner can select the first verified card as a second user action and checks for a preview without approving a purchase. This changes the test conversation and should be reported separately from the original official-intent score.
+To test the interactive follow-up separately, pass `--smoke --case-id 1 2 5 8 15 22 29 36 --exercise-selection` with the official ZIP. The runner can select the first verified card as a second user action and checks for a preview without approving a purchase. It checks the cart was empty before selection and verifies the exact selected ID, quantity and total afterwards. This changes the test conversation and should be reported separately from the original official-intent score.
+
+Run `python -m unittest test_genie -v` for offline checks of budget follow-ups, name matching, ranking, substitutions and stale prices.
+
+Run the high-value regression against the official v1 catalogue separately.
+
+```powershell
+python evaluate.py checkout_regression.json --smoke --base-url http://127.0.0.1:8004 --output official-eval-high.json
+```
+
+This uses an available Mumbai dish and a ₹5,000 profile budget to isolate the ₹2,000 checkout safeguard. It requires a preview, sends one yes and checks for the additional confirmation without placing an order.
 
 Custom regression cases can also be supplied as a JSON array with stable dish IDs. Each entry creates a fresh user. Turns in one entry share that user's conversation and cart.
 
