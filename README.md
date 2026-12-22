@@ -96,6 +96,8 @@ Seven cases expected a checkout preview and received dish choices or a clarifica
 
 A separate **Add & review follow-up** passed 7 of those 8 cases, with zero observed constraint violations and no purchases. It simulated a customer selecting a verified card where one was offered. The Pune paneer biryani request still could not reach a high-value checkout. The original 32/40 score above reports the original test conversations.
 
+The full official suite was rerun on commit `8329f46` using a fresh database and no synthetic dish selections. The same **32 of 40 cases passed**, with no observed cart or checkout constraint violations and no placement attempts. All **124 displayed dish cards** matched the official catalogue and applicable diet, allergen, budget, and delivery checks. The same seven missing previews and one missing high-value approval remained. Two interrupted cases completed on retry. The rerun averaged 2.75 traced tool calls and 43.78 seconds per case, with an estimated $0.140570 for observed token usage including retries. Actual billing is unknown.
+
 The Gemini 2.5 Flash smoke run on LangGraph, Mastra, and MongoDB passed all 4 fictional demo cases with 0 observed constraint violations. Genie averaged 6.5 traced tool calls and 19.95 seconds per case. USD cost was unavailable from the provider. A separate MongoDB concurrency check confirmed that two simultaneous attempts with the same checkout confirmation created exactly one order.
 
 Development smoke cases and instructions for running the official inputs are in [EVALS.md](EVALS.md).
