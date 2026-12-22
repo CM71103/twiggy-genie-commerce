@@ -6,3 +6,5 @@ __pycache__
 .local-mongo/
 **/node_modules/
 .claude/
+.env.*
+official-eval-*.json

@@ -1,0 +1,22 @@
+FROM node:24-bookworm-slim AS agent
+WORKDIR /agent
+COPY mastra/package.json mastra/package-lock.json ./
+RUN npm ci --omit=dev
+COPY mastra/server.mjs .
+
+FROM python:3.12-slim-bookworm
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get install -y --no-install-recommends libstdc++6 && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt
+COPY --from=agent /usr/local/bin/node /usr/local/bin/node
+COPY --from=agent /agent ./mastra
+RUN node --version
+ADD --checksum=sha256:c05d33d4d9099778d618b759b38c6c995690047e83b50cb12ba56ad35ce5c68f https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip /app/catalogue.zip
+RUN chmod 0444 /app/catalogue.zip
+COPY commerce.py dataset.py main.py mcp_server.py genie.py storage.py render_start.py ./
+COPY static ./static
+USER nobody
+EXPOSE 10000
+CMD ["python", "render_start.py"]

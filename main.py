@@ -2,6 +2,8 @@ import asyncio
 import hashlib
 import hmac
 import json
+import os
+import httpx
 import secrets
 import time
 from contextlib import asynccontextmanager
@@ -295,6 +297,19 @@ app.include_router(genie.router, dependencies=[Depends(user)])
 app.state.find_usual = find_usual
 app.state.read_profile = read_profile
 mcp_server.install(app, authenticate, execute)
+
+
+@app.get("/healthz", include_in_schema=False)
+async def health():
+    try:
+        await run_in_threadpool(db.command, "ping")
+        async with httpx.AsyncClient(timeout=2, trust_env=False) as client:
+            url = os.getenv("TWIGGY_MASTRA_URL", "http://127.0.0.1:8100")
+            response = await client.get(url.rstrip("/") + "/health")
+            response.raise_for_status()
+    except Exception:
+        raise HTTPException(503, "Service unavailable") from None
+    return {"status": "ok"}
 
 
 @app.get("/", include_in_schema=False)

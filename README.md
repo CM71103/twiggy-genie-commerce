@@ -2,6 +2,12 @@
 
 Twiggy serves one catalogue, cart and checkout implementation over REST and MCP using FastAPI and MongoDB. Genie uses LangGraph to orchestrate the conversation and calls a private Mastra service for each streamed Gemini step. Genie uses the same MCP endpoint as external assistants.
 
+## Render and MongoDB Atlas
+
+Use the repository Blueprint in `render.yaml` to create a single free web service. Configure `TWIGGY_MONGO_URI` for a dedicated Atlas database user with read/write access to `twiggy_official_v1` and set `GEMINI_API_KEY` in Render. Allow the service's outbound IP ranges in the Atlas project. Keep both secrets out of Git.
+
+The image fetches the published ZIP and verifies its SHA-256 during the build. Startup seeds a new empty database and preserves an existing catalogue on restart. FastAPI listens on Render's assigned port. Mastra binds only to loopback. The public origin serves Genie at `/`, readiness at `/healthz`, token creation at `/api/eval/token` and Streamable HTTP at `/mcp`. Test the deployed app using the commands below with the Render HTTPS origin in place of localhost. Free services can take time to wake after inactivity.
+
 ## Run locally
 
 With Docker Compose, set `GEMINI_API_KEY` in your environment and run:

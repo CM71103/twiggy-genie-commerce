@@ -41,7 +41,7 @@ def city_key(value):
     return norm(value).replace("bangalore", "bengaluru")
 
 
-def import_catalogue(db, data):
+def import_catalogue(db, data, *, only_if_empty=False):
     restaurants = [Restaurant.model_validate(value).model_dump() for value in data["restaurants"]]
     dishes = [Dish.model_validate(value).model_dump() for value in data["dishes"]]
     restaurant_ids = {item["restaurant_id"] for item in restaurants}
@@ -51,8 +51,12 @@ def import_catalogue(db, data):
         raise ValueError("Unknown restaurant in dish record")
 
     def replace(session):
-        db.dishes.delete_many({}, session=session)
-        db.restaurants.delete_many({}, session=session)
+        if only_if_empty:
+            if db.restaurants.find_one({}, session=session) or db.dishes.find_one({}, session=session):
+                return
+        else:
+            db.dishes.delete_many({}, session=session)
+            db.restaurants.delete_many({}, session=session)
         if restaurants:
             db.restaurants.insert_many([
                 dict(item, _id=item["restaurant_id"], city_key=city_key(item["city"]))

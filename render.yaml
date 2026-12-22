@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: twiggy-genie-commerce
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile.render
+    healthCheckPath: /healthz
+    envVars:
+      - key: TWIGGY_MONGO_URI
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TWIGGY_MONGO_DB
+        value: twiggy_official_v1
+      - key: MASTRA_MIN_STEP_INTERVAL_MS
+        value: "4500"
