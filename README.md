@@ -84,7 +84,9 @@ The official v1 archive contains 120 restaurants, 3,000 dishes and 40 sample int
 
 For explicit requests to order a spicy, mild or light meal, Genie can select a matching dish and show the checkout preview immediately. It still asks for approval before purchase. Budget-only messages still trigger a preference question. The catalogue has no nutrition data, so light meals use dish types such as salad, sprouts, idli and khichdi.
 
-A targeted rerun of cases 1, 2, 5, 8, 15, 22, 29 and 36 passed 5/8 with zero observed constraint violations. Cases 1 and 2 now preview a ₹272 vegetarian dosa and a ₹483 Jain-friendly sprouts chaat respectively. The three unavailable biryani cases remain unresolved. This targeted run is separate from the last full run below.
+**Latest full official v1 rerun on commit `1358c48` — 37/40 passed (92.5%).** All 40 original prompts completed with fresh local users, no retries and no simulated selections. Cases 1 and 2 now preview a ₹272 vegetarian dosa and a ₹483 Jain-friendly sprouts chaat. Every previously passing case still passed. Cases 5, 15 and 29 remain unresolved because the supplied Pune and Delhi menus have no biryani.
+
+The run recorded zero observed constraint violations and zero placement attempts. It averaged 2.95 traced tool calls and 29.49 seconds per case with three workers. Estimated model cost was $0.123081 at the rates below. Actual billing is unknown.
 
 ### Previous full official v1 results
 
