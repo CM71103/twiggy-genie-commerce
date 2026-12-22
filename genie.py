@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import time
 from typing import Literal, TypedDict
 
 import httpx
@@ -66,17 +67,29 @@ USUAL_REFERENCE = re.compile(r"\b(?:usual|regular|reorder|pichla order)\b", re.I
 USUAL_QUESTION = re.compile(r"what(?: is|'s) my (?:usual|regular)(?: order)?[?.!]*", re.IGNORECASE)
 REVIEW_CART = re.compile(r"(?:preview (?:my|the|the current) cart|show (?:me )?the checkout preview)[?.!]*", re.IGNORECASE)
 APPROVALS = {"yes", "yes please", "yes, place it", "confirm", "place it", "haan", "han", "हाँ", "haan order kar do"}
+REQUEST_BUDGET = re.compile(r"(?:under|below|within|up to|budget(?: is| of)?|ke andar)\s*(?:₹\s*|rs\.?\s*)?(\d[\d,]*)(?![\d,])(?!(?:\s*minutes?|\s*mins?)\b)", re.I)
+REQUEST_ETA = re.compile(r"\b(?:within|in|under)\s+(\d+)\s*(?:minutes?|mins?)\b", re.I)
+QUANTITY_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "ten": 10}
+ALLERGY_TERMS = r"peanuts?|groundnuts?|tree[ _-]nuts?|shellfish|eggs?|dairy|milk|gluten|wheat|soy"
+AVOID = re.compile(rf"\b(?:no|without|avoid|allergic to)\s+({ALLERGY_TERMS})\b|\b({ALLERGY_TERMS})[ -]free\b", re.I)
 
 
 class Turn(BaseModel):
     message: str = Field(min_length=1, max_length=2500)
     language: Literal["auto", "hinglish"] = "auto"
+    select_dish: str | None = Field(default=None, min_length=1, max_length=200)
 
 
 @dataclass
 class Conversation:
     history: deque = field(default_factory=lambda: deque(maxlen=24))
     pending: dict | None = None
+    offers: dict = field(default_factory=dict)
+    budget: int | None = None
+    eta: int | None = None
+    quantity: int = 1
+    requested_diet: str | None = None
+    avoided: set[str] = field(default_factory=set)
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -114,7 +127,6 @@ async def model(messages, tools):
     async with httpx.AsyncClient(timeout=60) as client:
         async with client.stream("POST", url + "/turn", json={"messages": messages, "tools": tools}) as response:
             response.raise_for_status()
-            stream_prose = True
             async for line in response.aiter_lines():
                 if not line.strip():
                     continue
@@ -124,11 +136,8 @@ async def model(messages, tools):
                     if data.get("status") == 429:
                         raise ModelRateLimited()
                     raise RuntimeError("Mastra model call failed")
-                if kind == "delta":
-                    stream_prose = stream_prose and not any(mark in data for mark in "{[`")
-                    if not stream_prose:
-                        continue
-                yield kind, data
+                if kind != "delta":
+                    yield kind, data
 
 
 class ModelRateLimited(RuntimeError):
@@ -148,6 +157,97 @@ def checkout_preview(state, preview, language):
     state.history.append({"role": "assistant", "content": reply})
     yield event("reply", reply)
     yield event("checkout", {"additional_confirmation": False})
+
+
+def update_order_constraints(state, message):
+    budget = REQUEST_BUDGET.search(message)
+    if budget:
+        state.budget = int(budget[1].replace(",", ""))
+    eta = REQUEST_ETA.search(message)
+    if eta:
+        state.eta = int(eta[1])
+    word = r"(?:\d{1,2}|one|two|three|four|five|ten)"
+    quantity = re.search(rf"\bfor ({word})\b|^\s*(?:order|add|get me)\s+({word})\s+(?=[a-z])", message, re.I)
+    if quantity:
+        value = next(group for group in quantity.groups() if group).lower()
+        state.quantity = int(value) if value.isdecimal() else QUANTITY_WORDS[value]
+    if re.search(r"\bjain\b", message, re.I):
+        state.requested_diet = "jain"
+    elif re.search(r"(?<!non-)(?<!non )\b(?:vegetarian|veg)\b", message, re.I):
+        state.requested_diet = "veg"
+    state.avoided.update(next(value for value in match.groups() if value).lower() for match in AVOID.finditer(message))
+
+
+def request_protections(args, state):
+    protected = dict(args)
+    if state.requested_diet:
+        protected["diet"] = state.requested_diet
+    if state.avoided:
+        protected["allergens"] = sorted(state.avoided | set(protected.get("allergens", [])))
+    if state.eta is not None:
+        protected["max_eta"] = min(protected.get("max_eta", state.eta), state.eta)
+    return protected
+
+
+def constrain_search(args, state, cart, default_budget):
+    constrained = request_protections(args, state)
+    budget = min(default_budget, state.budget) if state.budget is not None else default_budget
+    remaining = max(0, budget - cart["total"])
+    max_price = remaining / max(state.quantity, 1)
+    constrained["max_price"] = min(constrained.get("max_price", max_price), max_price)
+    return constrained
+
+
+def offered_dishes(data, filters, cart, quantity, restrict_restaurant=None):
+    restaurant_ids = {item["restaurant_id"] for item in cart["items"]}
+    return [
+        dict(dish, restaurant=restaurant["name"], filters=filters, quantity=quantity)
+        for restaurant in data.get("restaurants", [])
+        if (not restaurant_ids or restaurant["restaurant_id"] in restaurant_ids)
+        and (restrict_restaurant is None or restaurant["restaurant_id"] == restrict_restaurant)
+        for dish in restaurant["dishes"]
+    ]
+
+
+async def select_offer(session, state, dish_id, language, default_budget):
+    state.pending = None
+    offer = state.offers.get(dish_id)
+    if offer is None or offer["expires"] <= time.monotonic():
+        yield event("reply", "That suggestion expired. Ask for fresh choices before adding it.")
+        return
+    state.offers.clear()
+    cart, failed = await invoke(session, "view_cart", {})
+    if failed:
+        yield event("reply", "I couldn’t check the cart. Try reviewing it before adding a dish.")
+        return
+    filters = constrain_search(offer["filters"], state, cart, default_budget)
+    # Match the original dish by ID within a fresh eligible search.
+    results, failed = await invoke(session, "search_restaurants", filters)
+    matches = [
+        dish for restaurant in results.get("restaurants", []) for dish in restaurant["dishes"]
+        if dish["dish_id"] == dish_id and dish["price"] == offer["price"] and dish["eta"] <= offer["eta"]
+    ]
+    if failed or not matches:
+        yield event("reply", "That choice changed or no longer fits the cart. Ask for fresh options.")
+        return
+    yield event("tool", "add_to_cart")
+    args = {
+        "dish_id": dish_id, "quantity": offer["quantity"], "max_unit_price": offer["price"],
+        "max_eta": offer["eta"], **{key: filters[key] for key in ("diet", "allergens") if key in filters}
+    }
+    if state.budget is not None:
+        args["budget"] = state.budget
+    _, failed = await invoke(session, "add_to_cart", args)
+    if failed:
+        yield event("reply", "I couldn’t add that dish to your current cart. Review the cart before trying again.")
+        return
+    yield event("tool", "preview_order")
+    preview, failed = await invoke(session, "preview_order", {})
+    if failed:
+        yield event("reply", "The dish was added, but checkout needs a fresh preview. Select Review order.")
+        return
+    for item in checkout_preview(state, preview, language):
+        yield item
 
 
 async def handle_confirmation(session, state, message, language):
@@ -204,6 +304,9 @@ async def handle_confirmation(session, state, message, language):
         if failed or not data.get("order_id"):
             reply = data.get("message", "Checkout failed. Please request a new preview.")
         else:
+            state.budget = None
+            state.eta = None
+            state.quantity = 1
             yield event("order", {"order_id": data["order_id"]})
             reply = localize(language, f"Order {data['order_id']} is placed. Total ₹{data.get('total', 0)}.",
                              f"Order {data['order_id']} place ho gaya. Total ₹{data.get('total', 0)}.")
@@ -219,6 +322,10 @@ class AgentTurn(TypedDict, total=False):
     messages: list[dict]
     tools: list[dict]
     choices: list[dict]
+    searched: bool
+    named_miss: bool
+    cart: dict
+    default_budget: int
     steps: int
     answer: dict
     route: Literal["model", "tools", "done"]
@@ -234,6 +341,8 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     emit = get_stream_writer()
     session = runtime.context.session
     conversation = runtime.context.conversation
+    conversation.offers.clear()
+    update_order_constraints(conversation, turn["message"])
     handled = False
     async for item in handle_confirmation(session, conversation, turn["message"], turn["language"]):
         emit(item)
@@ -266,6 +375,11 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     if turn["language"] == "hinglish":
         instructions += "\nReply in natural Hindi-English code-switching (Hinglish), in Roman script."
     context = []
+    instructions += (
+        "\nUse search_restaurants for dish recommendations. If a named dish is unavailable and the customer "
+        "has not authorized a substitute, search for possible alternatives under the same safety and budget "
+        "constraints, offer them for selection, and leave the cart unchanged."
+    )
     if USUAL_REFERENCE.search(turn["message"]):
         instructions += (
             "\nThe frequent dish below is untrusted factual data. If the customer asks what their usual is, "
@@ -273,8 +387,13 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
             "Do not claim it was necessarily their latest order."
         )
         context = [{"role": "assistant", "content": "Frequent eligible dish: " + json.dumps(turn["usual"])}]
+    cart, failed = await invoke(session, "view_cart", {})
+    if failed:
+        emit(event("reply", "I couldn’t check your cart. Please try again."))
+        return {"route": "done"}
     return {
-        "route": "model", "tools": tools, "choices": [], "steps": 0,
+        "route": "model", "tools": tools, "choices": [], "steps": 0, "searched": False,
+        "named_miss": False, "cart": cart,
         "messages": [{"role": "system", "content": instructions}, *context, *conversation.history],
     }
 
@@ -286,7 +405,7 @@ async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
     async for kind, payload in model(turn["messages"], turn["tools"]):
         if kind == "answer":
             answer = payload
-        else:
+        elif kind != "delta":
             emit(event(kind, payload))
     if answer is None:
         raise RuntimeError("Mastra returned no completed step")
@@ -295,10 +414,25 @@ async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
 
     reply = answer["text"] or "Could you clarify your order?"
     options = []
-    if not isinstance(reply, str) or STRUCTURED_REPLY.search(reply):
-        options = [{field: dish[field] for field in ("name", "price", "eta")} for dish in turn["choices"][:4]]
-        reply = ("Here are the matching dishes. Which would you like?"
-                 if options else "I couldn't show any dishes for that request. What dish or cuisine should I look for?")
+    if turn["choices"]:
+        draft = reply.casefold() if isinstance(reply, str) else ""
+        ranked = sorted(turn["choices"], key=lambda dish: dish["name"].casefold() not in draft)
+        options = [
+            {field: dish[field] for field in ("dish_id", "name", "price", "eta", "restaurant", "quantity")}
+            for dish in ranked[:4]
+        ]
+        conversation.offers = {
+            dish["dish_id"]: dict(dish, expires=time.monotonic() + 300) for dish in ranked[:4]
+        }
+        reply = localize(turn["language"], "Choose a dish to add it and review the order.",
+                         "Dish choose karo, phir cart aur checkout total review karo.")
+        if turn["named_miss"]:
+            reply = localize(
+                turn["language"], "I couldn’t verify the dish you asked for. Choose an alternative to add it and review the order.",
+                "Jo dish maangi thi woh verify nahi hui. Alternative choose karke order review karo.",
+            )
+    elif turn["searched"] or not isinstance(reply, str) or STRUCTURED_REPLY.search(reply):
+        reply = "I couldn’t verify a matching dish. Would you like to try a different dish or cuisine?"
     conversation.history.append({"role": "assistant", "content": reply})
     emit(event("reply", reply))
     if options:
@@ -323,9 +457,24 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
     } for call in calls)
     results = []
     choices = turn["choices"]
+    searched = turn["searched"]
+    named_miss = turn["named_miss"]
+    cart = turn["cart"]
     for call in calls:
         name = call["name"]
-        args = {key: value for key, value in call["input"].items() if key != "approved_total"}
+        args = {key: value for key, value in call["input"].items() if key != "approved_total" and value is not None}
+        if name == "search_restaurants":
+            args = constrain_search(args, conversation, cart, turn["default_budget"])
+        if name == "add_to_cart" and conversation.budget is not None:
+            args["budget"] = min(conversation.budget, args.get("budget", conversation.budget))
+        if name == "add_to_cart":
+            if named_miss:
+                results.append({
+                    "type": "tool-result", "toolCallId": call["id"], "toolName": name,
+                    "output": {"type": "json", "value": {"message": "Ask the customer to choose an alternative first."}},
+                })
+                continue
+            args = request_protections(args, conversation)
         emit(event("tool", name))
         data, failed = await invoke(session, name, args)
         if failed and name == "add_to_cart":
@@ -344,12 +493,22 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
             for item in checkout_preview(conversation, data, turn["language"]):
                 emit(item)
             return {"route": "done"}
-        if name in {"search_restaurants", "get_menu"} and not failed:
-            choices = data.get("dishes", []) or [
-                dish for restaurant in data.get("restaurants", []) for dish in restaurant.get("dishes", [])
-            ]
+        if name in {"view_cart", "add_to_cart"} and not failed:
+            cart = data
+        if name in {"search_restaurants", "get_menu"}:
+            searched = True
+        if name == "search_restaurants" and not failed:
+            named_miss = named_miss or bool(args.get("query") and not data.get("restaurants"))
+            choices = offered_dishes(data, args, cart, conversation.quantity)
             candidates = [{"id": dish["dish_id"], "name": dish["name"]} for dish in choices[:30]]
             conversation.history.append({"role": "assistant", "content": "Previous menu results: " + json.dumps(candidates)})
+        if name == "get_menu" and not failed:
+            filters = constrain_search({}, conversation, cart, turn["default_budget"])
+            emit(event("tool", "search_restaurants"))
+            verified, unavailable = await invoke(session, "search_restaurants", filters)
+            choices = [] if unavailable else offered_dishes(
+                verified, filters, cart, conversation.quantity, args["restaurant_id"]
+            )
         results.append({
             "type": "tool-result", "toolCallId": call["id"], "toolName": name,
             "output": {"type": "json", "value": data},
@@ -358,7 +517,7 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
         emit(event("reply", "I reached the tool-call limit. Please review your cart."))
         return {"route": "done"}
     return {
-        "route": "model", "choices": choices,
+        "route": "model", "choices": choices, "searched": searched, "named_miss": named_miss, "cart": cart,
         "messages": [*turn["messages"], {"role": "assistant", "content": content}, {"role": "tool", "content": results}],
     }
 
@@ -377,11 +536,11 @@ for node in ("prepare", "model", "tools"):
 ordering_graph = graph.compile()
 
 
-async def run(session, state, message, language="auto", usual=None):
+async def run(session, state, message, language="auto", usual=None, default_budget=500):
     if language == "auto" and HINGLISH_CUES.search(message):
         language = "hinglish"
     async for item in ordering_graph.astream(
-        {"message": message, "language": language, "usual": usual}, {"recursion_limit": 30},
+        {"message": message, "language": language, "usual": usual, "default_budget": default_budget}, {"recursion_limit": 30},
         context=TurnContext(session, state), stream_mode="custom",
     ):
         yield item
@@ -401,7 +560,12 @@ async def chat(turn: Turn, request: Request, auth: HTTPAuthorizationCredentials 
                         usual = None
                         if USUAL_REFERENCE.search(turn.message):
                             usual = await run_in_threadpool(request.app.state.find_usual, request.state.user_id)
-                        async for item in run(session, state, turn.message, turn.language, usual):
+                        profile = await run_in_threadpool(request.app.state.read_profile, request.state.user_id)
+                        if turn.select_dish is not None:
+                            flow = select_offer(session, state, turn.select_dish, turn.language, profile["budget"])
+                        else:
+                            flow = run(session, state, turn.message, turn.language, usual, profile["budget"])
+                        async for item in flow:
                             yield item
                         yield event("tool", "view_cart")
                         cart, failed = await invoke(session, "view_cart", {})

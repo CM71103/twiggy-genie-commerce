@@ -162,6 +162,10 @@ def edit(a,cart,p,dishes,local):
         d=dishes.get(key)
         if not d or not local[d["restaurant_id"]]["is_open"] or not eligible(d,p["diet"],p["allergens"]):
             raise ValueError("Dish unavailable for this profile or restaurant is closed")
+        if not eligible(d, a.get("diet") or "nonveg", a.get("allergens") or []):
+            raise ValueError("Dish no longer fits the requested diet or allergy restrictions")
+        if any(key in a and d[field] > a[key] for key, field in (("max_eta", "eta"), ("max_unit_price", "price"))):
+            raise ValueError("Dish no longer fits the displayed price or delivery time")
         quantities[key]=quantity if op=="set" else quantities.get(key,0)+quantity
     else:
         quantities.pop(key,None)

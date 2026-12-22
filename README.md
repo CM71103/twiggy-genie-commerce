@@ -22,6 +22,8 @@ docker compose exec web python commerce.py /tmp/twiggy_genie_v1.zip
 
 ## Ordering features
 
+- **Add & review** adds the selected catalogue dish and opens its checkout preview. Genie rechecks the dish, the price, and delivery limits before adding it. Only a separate approval can place the order.
+
 - **Live tracking** appears in chat after checkout. The browser subscribes to an authenticated event stream and reconnects when needed.
 - **Your usual** suggests a dish from recent non-cancelled orders that still fits the current profile, budget and menu. Asking about it leaves the cart untouched.
 - **Group ordering** lets the owner share a two-hour invite. Guests can add eligible quantities to the same cart. An addition invalidates an existing checkout preview. The link closes when the owner revokes it or completes checkout.
@@ -91,6 +93,8 @@ The **official v1 run completed all 40 cases** against a separate local MongoDB 
 The initial run hit the provider's rate limit on 23 cases. All finished after retrying at a paced rate. Mean latency and tool calls are for final attempts, including queue time. The estimate uses $0.30 per million input tokens and $2.50 per million output tokens. Actual billing is unknown.
 
 Seven cases expected a checkout preview and received dish choices or a clarification instead. The high-value intent asked for ten paneer biryanis in Pune, where the supplied catalogue has no matching dish at an open restaurant. That case did not reach the extra approval step. A separate checkout check using a real catalogue dish confirmed that the server rejects placement above ₹2,000 without the additional approval. The automated evaluator checks structured cart and order data and does not verify every claim in free-form recommendations.
+
+A separate **Add & review follow-up** passed 7 of those 8 cases, with zero observed constraint violations and no purchases. It simulated a customer selecting a verified card where one was offered. The Pune paneer biryani request still could not reach a high-value checkout. The original 32/40 score above reports the original test conversations.
 
 The Gemini 2.5 Flash smoke run on LangGraph, Mastra, and MongoDB passed all 4 fictional demo cases with 0 observed constraint violations. Genie averaged 6.5 traced tool calls and 19.95 seconds per case. USD cost was unavailable from the provider. A separate MongoDB concurrency check confirmed that two simultaneous attempts with the same checkout confirmation created exactly one order.
 

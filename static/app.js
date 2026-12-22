@@ -151,12 +151,16 @@ function displayOptions(items) {
     const name = document.createElement('strong');
     name.textContent = item.name;
     const details = document.createElement('span');
-    details.textContent = money.format(item.price) + ' · ' + item.eta + ' min';
-    choice.append(name, details);
+    details.textContent = item.restaurant + ' · ' + money.format(item.price * item.quantity) +
+      (item.quantity > 1 ? ' for ' + item.quantity : '') + ' · ' + item.eta + ' min';
+    const action = document.createElement('span');
+    action.textContent = 'Add & review';
+    choice.setAttribute('aria-label', 'Add & review ' + item.name + ' from ' + item.restaurant);
+    choice.append(name, details, action);
     choice.addEventListener('click', () => {
       if (busy) return;
-      el('message').value = 'Add one ' + item.name + ' to my cart.';
-      el('message').focus();
+      for (const button of list.querySelectorAll('button')) button.disabled = true;
+      sendMessage('Add ' + item.name + ' and review', item.dish_id);
     });
     row.append(choice);
     list.append(row);
@@ -227,11 +231,12 @@ el('compose').addEventListener('submit', event => {
 el('approve').addEventListener('click', () => sendMessage('Yes'));
 el('review-order').addEventListener('click', () => sendMessage('Preview my cart'));
 
-async function sendMessage(message) {
+async function sendMessage(message, dishId) {
   if (!message || busy || !token) return;
   busy = true;
   const input = el('message');
   if (message === input.value.trim()) input.value = '';
+  for (const button of el('messages').querySelectorAll('.dish-options button')) button.disabled = true;
   input.readOnly = true;
   el('send').disabled = true;
   el('send').textContent = 'Sending…';
@@ -276,7 +281,7 @@ async function sendMessage(message) {
   try {
     const response = await fetch('/api/genie/chat', {
       method: 'POST', headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
-      body: JSON.stringify({message, language: el('chat-language').value})
+      body: JSON.stringify({message, language: el('chat-language').value, select_dish: dishId})
     });
     if (response.status === 401 || response.status === 403) {
       expireSession();

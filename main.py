@@ -223,6 +223,7 @@ def commerce_action(action: str, args: dict, uid=Depends(user)):
 
 app.include_router(genie.router, dependencies=[Depends(user)])
 app.state.find_usual = find_usual
+app.state.read_profile = read_profile
 mcp_server.install(app, authenticate, execute)
 
 

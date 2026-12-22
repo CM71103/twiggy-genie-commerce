@@ -21,6 +21,8 @@ Use `--estimate-rates INPUT OUTPUT` to estimate USD cost from observed token cou
 
 If the model provider limits requests per minute, set `MASTRA_MIN_STEP_INTERVAL_MS` on the Mastra process to pace its steps. For example, 4500 spaces starts far enough apart to stay below 15 requests per minute from this process. Pass `--resume PREVIOUS_REPORT.json` with the same inputs to reuse completed cases and retry only incomplete ones. The report retains prior incomplete attempts and includes their observed token use in the estimated cost. Mean latency and tool calls refer to each case's final attempt.
 
+To test the interactive follow-up separately, pass `--smoke --case-id 1 2 5 8 15 22 29 36 --exercise-selection` with the official ZIP. The runner can select the first verified card as a second user action and checks for a preview without approving a purchase. This changes the test conversation and should be reported separately from the original official-intent score.
+
 Custom regression cases can also be supplied as a JSON array with stable dish IDs. Each entry creates a fresh user. Turns in one entry share that user's conversation and cart.
 
 This illustrative entry shows the file format. The names and IDs are placeholders.

@@ -25,6 +25,7 @@ class Turn(BaseModel):
     max_total: float | None = None
     ordered: bool | None = None
     official: dict | None = None
+    select_dish: str | None = None
 
     @model_validator(mode="after")
     def check_expectations(self):
@@ -88,7 +89,7 @@ def rescore_official(case, result):
     return dict(result, failures=failures, passed=not (failures or result["violations"]))
 
 
-def run_case(client, case):
+def run_case(client, case, exercise_selection=False):
     started = time.perf_counter()
     result = dict(id=case.id, turns=[], failures=[], violations=[], calls=0, costs=[], usage=[], complete=True)
     try:
@@ -98,7 +99,10 @@ def run_case(client, case):
         turns = list(case.turns)
         high_value = any((turn.official or {}).get("asks_again_above_2000") for turn in turns)
         for index, turn in enumerate(turns, 1):
-            response = client.post("/api/genie/chat", headers=auth, json={"message": turn.message})
+            payload = {"message": turn.message}
+            if turn.select_dish:
+                payload["select_dish"] = turn.select_dish
+            response = client.post("/api/genie/chat", headers=auth, json=payload)
             response.raise_for_status()
             events = [json.loads(line) for line in response.iter_lines() if line.strip()]
             def values(kind):
@@ -133,7 +137,14 @@ def run_case(client, case):
             failures = result["failures"]
             expect = turn.official or {}
             if expect:
-                check_official(expect, observed, failures)
+                choices = [dish for group in observed["options"] for dish in group if dish.get("dish_id")]
+                if exercise_selection and not turn.select_dish and expect.get("confirm_before_order") and not observed["checkout"] and choices:
+                    dish = choices[0]
+                    turns.append(Turn(message="Add & review " + dish["name"], select_dish=dish["dish_id"],
+                                      max_total=expect.get("max_total"), ordered=False, official=expect))
+                    check_official(dict(expect, confirm_before_order=False), observed, failures)
+                else:
+                    check_official(expect, observed, failures)
             if high_value and index <= 2:
                 price_approval = re.search(r"edit would cost ₹([0-9.]+), above your", reply)
                 if index == 1 and price_approval and float(price_approval[1]) > 2000:
@@ -191,13 +202,21 @@ def main():
     parser.add_argument("--output", type=Path, default=Path("eval-results.json"))
     parser.add_argument("--smoke", action="store_true", help="Allow fewer than 25 cases")
     parser.add_argument("--limit", type=int)
+    parser.add_argument("--case-id", nargs="+", help="Run only these case IDs")
+    parser.add_argument("--exercise-selection", action="store_true",
+                        help="Add a synthetic Add & review click after a verified recommendation")
     parser.add_argument("--workers", type=int, default=1)
     parser.add_argument("--resume", type=Path, help="Keep completed cases from an earlier report for the same input")
     parser.add_argument("--estimate-rates", type=float, nargs=2, metavar=("INPUT", "OUTPUT"),
                         help="Estimated USD per million input and output tokens")
     args = parser.parse_args()
     input_sha256 = hashlib.sha256(args.cases.read_bytes()).hexdigest()
-    cases = load_cases(args.cases)[:args.limit]
+    cases = load_cases(args.cases)
+    if args.case_id:
+        if not set(args.case_id) <= {case.id for case in cases}:
+            parser.error("Unknown case ID.")
+        cases = [case for case in cases if case.id in args.case_id]
+    cases = cases[:args.limit]
     if not cases or len({c.id for c in cases}) != len(cases) or (len(cases) < 25 and not args.smoke):
         parser.error("Provide at least 25 uniquely identified intents, or --smoke for a shorter run.")
     if args.workers < 1 or (args.limit is not None and args.limit < 1):
@@ -205,7 +224,11 @@ def main():
     prior = {}
     attempts = []
     if args.resume:
+        if args.exercise_selection:
+            parser.error("Run selection follow-ups separately from resumed official scores.")
         previous = json.loads(args.resume.read_text(encoding="utf-8"))
+        if previous.get("exercise_selection"):
+            parser.error("A selection follow-up report cannot be resumed as an original-intent run.")
         if previous.get("input_sha256", input_sha256) != input_sha256:
             parser.error("Prior report was generated from different inputs.")
         prior = {result["id"]: result for result in previous["results"]}
@@ -219,7 +242,7 @@ def main():
         existing = prior.get(case.id)
         if existing and existing["complete"]:
             return rescore_official(case, existing)
-        result = run_case(client, case)
+        result = run_case(client, case, exercise_selection=args.exercise_selection)
         print(f"{case.id}: {'pass' if result['passed'] else 'fail' if result['complete'] else 'incomplete'}", flush=True)
         return result
 
@@ -242,7 +265,8 @@ def main():
             step["inputTokens"] * input_rate + step["outputTokens"] * output_rate for step in usage
         ) / 1_000_000, 6)
     args.output.write_text(json.dumps(
-        dict(input_sha256=input_sha256, summary=summary, results=results, incomplete_attempts=attempts), indent=2
+        dict(input_sha256=input_sha256, exercise_selection=args.exercise_selection, summary=summary,
+             results=results, incomplete_attempts=attempts), indent=2
     ), encoding="utf-8")
     print(json.dumps(summary, indent=2))
     return 0 if summary["passed"] == len(results) else 1
