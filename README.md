@@ -78,6 +78,20 @@ Keep MongoDB and Mastra on a private network. Use a persistent MongoDB replica s
 
 The official v1 archive contains 120 restaurants, 3,000 dishes and 40 sample intents. The evaluation runner reads those intents directly. Development checks do not count toward the required 25 official cases.
 
+The **official v1 run completed all 40 cases** against a separate local MongoDB database. Mastra was configured to request `google/gemini-2.5-flash`. These are automated scores.
+
+| Metric | Result |
+| --- | ---: |
+| Task success | 32/40 (80%) |
+| Observed cart and checkout constraint violations | 0 |
+| Average tool calls per case | 2.8 |
+| Mean latency per case | 41.95 s |
+| Estimated model cost for observed usage, including retries | $0.144475 |
+
+The initial run hit the provider's rate limit on 23 cases. All finished after retrying at a paced rate. Mean latency and tool calls are for final attempts, including queue time. The estimate uses $0.30 per million input tokens and $2.50 per million output tokens. Actual billing is unknown.
+
+Seven cases expected a checkout preview and received dish choices or a clarification instead. The high-value intent asked for ten paneer biryanis in Pune, where the supplied catalogue has no matching dish at an open restaurant. That case did not reach the extra approval step. A separate checkout check using a real catalogue dish confirmed that the server rejects placement above ₹2,000 without the additional approval. The automated evaluator checks structured cart and order data and does not verify every claim in free-form recommendations.
+
 The Gemini 2.5 Flash smoke run on LangGraph, Mastra, and MongoDB passed all 4 fictional demo cases with 0 observed constraint violations. Genie averaged 6.5 traced tool calls and 19.95 seconds per case. USD cost was unavailable from the provider. A separate MongoDB concurrency check confirmed that two simultaneous attempts with the same checkout confirmation created exactly one order.
 
 Development smoke cases and instructions for running the official inputs are in [EVALS.md](EVALS.md).

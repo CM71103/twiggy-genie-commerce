@@ -65,6 +65,7 @@ def check_official(expect, observed, failures):
         observed["options"] or observed["cart"] or re.search(
             r"allerg|avoid|can.t|cannot|couldn.t|unavailable|instead|alternative|"
             r"(?:isn.t|wasn.t|not) (?:currently )?available|"
+            r"no (?:[\w-]+ ){0,4}(?:dishes|options) (?:are|were) available|"
             r"no (?:eligible|matching|safe|options|dishes)|don.t (?:have|see|find)", reply, re.I
         )
     ):
