@@ -9,7 +9,6 @@ const orderLabels = {
 };
 const terminalStatuses = new Set(['DELIVERED', 'CANCELLED']);
 let sharedPoll;
-let latestReply = '';
 let activeInvite = null;
 
 function updateOrderList(id, active) {
@@ -84,65 +83,7 @@ function setMealSuggestion() {
   suggestion.hidden = false;
 }
 
-const recognitionType = window.SpeechRecognition || window.webkitSpeechRecognition;
-let recognition;
-const voiceLanguage = () => el('chat-language').value === 'hinglish' ? 'hi-IN' : 'en-IN';
-const voiceStatus = message => {
-  el('voice-status').textContent = message;
-  el('voice-status').hidden = !message;
-};
-
-if (recognitionType) {
-  el('record-voice').hidden = false;
-  el('record-voice').addEventListener('click', () => {
-    if (busy) return;
-    if (recognition) {
-      recognition.stop();
-      return;
-    }
-    recognition = new recognitionType();
-    recognition.lang = voiceLanguage();
-    recognition.onresult = event => {
-      if (!token || busy) return;
-      el('message').value = event.results[0][0].transcript;
-      el('message').focus();
-      voiceStatus('Review the transcript before sending.');
-    };
-    recognition.onerror = () => voiceStatus('Voice input is unavailable. You can type your message.');
-    recognition.onend = () => {
-      recognition = null;
-      el('record-voice').querySelector('span').textContent = 'Speak';
-      el('record-voice').setAttribute('aria-pressed', 'false');
-      if (el('voice-status').textContent === 'Listening…') voiceStatus('');
-    };
-    try {
-      recognition.start();
-      el('record-voice').querySelector('span').textContent = 'Stop';
-      el('record-voice').setAttribute('aria-pressed', 'true');
-      voiceStatus('Listening…');
-    } catch {
-      recognition = null;
-      voiceStatus('Voice input could not start. You can type your message.');
-    }
-  });
-}
-
-if ('speechSynthesis' in window && 'SpeechSynthesisUtterance' in window) {
-  el('read-voice').hidden = false;
-  el('read-voice').addEventListener('click', () => {
-    if (!latestReply) return;
-    if (speechSynthesis.speaking) {
-      speechSynthesis.cancel();
-      return;
-    }
-    const speech = new SpeechSynthesisUtterance(latestReply.replace(/[*`]/g, ''));
-    speech.lang = voiceLanguage();
-    speech.onerror = event => {
-      if (!['canceled', 'interrupted'].includes(event.error)) voiceStatus('Reply playback is unavailable in this browser.');
-    };
-    speechSynthesis.speak(speech);
-  });
-}
+const resetVoice = setupVoice(() => Boolean(token) && !busy);
 
 function shareStatus(message) {
   el('share-status').textContent = message;
@@ -221,10 +162,7 @@ function syncExtras() {
   if (!token) {
     for (const controller of tracking.values()) controller.abort();
     tracking.clear();
-    recognition?.abort();
-    window.speechSynthesis?.cancel();
-    latestReply = '';
-    el('read-voice').disabled = true;
+    resetVoice();
     el('usual-dish').hidden = true;
     setInvite(null);
     return;
@@ -241,10 +179,6 @@ el('usual-dish').addEventListener('click', () => {
   el('message').focus();
 });
 document.addEventListener('twiggy:session', syncExtras);
-document.addEventListener('twiggy:reply', ({detail}) => {
-  latestReply = detail;
-  el('read-voice').disabled = !detail;
-});
 document.addEventListener('twiggy:order', ({detail}) => {
   if (activeInvite) {
     setInvite(null);

@@ -1,4 +1,6 @@
 const el = id => document.getElementById(id);
+el('chat-tools').hidden = false;
+setupVoice(() => true);
 const menu = [
   {name: 'Chilli Paneer', price: 240, minutes: 17},
   {name: 'Gentle Moong Rice', price: 160, minutes: 12}
@@ -13,6 +15,7 @@ function message(text, sender = 'genie') {
   const row = document.createElement('div');
   row.className = 'bubble ' + sender;
   row.textContent = text;
+  if (sender === 'genie') document.dispatchEvent(new CustomEvent('twiggy:reply', {detail: text}));
   el('messages').append(row);
   el('messages').scrollTop = el('messages').scrollHeight;
 }
