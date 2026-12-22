@@ -19,7 +19,7 @@ function showAccount() {
   el('account-nav').hidden = !token;
   el('account').hidden = Boolean(token);
   if (token && !el('messages').hasChildNodes()) {
-    addMessage('What sounds good? Tell me a dish you like or a cuisine you’re in the mood for.', 'genie');
+    addMessage('What sounds good today? Try a dish, a cuisine or one of these shortcuts.', 'genie');
   }
   if (token) showDeliveryCity(token);
   else el('delivery-city').hidden = true;
@@ -210,7 +210,18 @@ el('auth').addEventListener('submit', async event => {
   }
 });
 
-el('signout').addEventListener('click', () => {
+el('signout').addEventListener('click', async () => {
+  el('signout').disabled = true;
+  try {
+    const response = await fetch('/api/logout', {
+      method: 'POST', headers: {Authorization: 'Bearer ' + token}, signal: AbortSignal.timeout(8000)
+    });
+    if (!response.ok && response.status !== 401) throw new Error();
+  } catch {
+    el('signout').disabled = false;
+    addMessage('Sign-out failed. Check your connection and try again.', 'error');
+    return;
+  }
   sessionStorage.removeItem('twiggyToken');
   sessionStorage.removeItem('twiggyActiveOrders');
   sessionStorage.removeItem('twiggyActiveInvite');
@@ -239,7 +250,7 @@ async function sendMessage(message, dishId) {
   for (const button of el('messages').querySelectorAll('.dish-options button')) button.disabled = true;
   input.readOnly = true;
   el('send').disabled = true;
-  el('send').textContent = 'Sending…';
+  el('send').setAttribute('aria-busy', 'true');
   el('starters').hidden = true;
   el('checkout').hidden = true;
   el('placed').hidden = true;
@@ -296,7 +307,7 @@ async function sendMessage(message, dishId) {
     busy = false;
     input.readOnly = false;
     el('send').disabled = false;
-    el('send').textContent = 'Send';
+    el('send').removeAttribute('aria-busy');
     el('approve').disabled = false;
     if (token) input.focus();
   }

@@ -66,7 +66,11 @@ $profile = @{diet="veg"; allergens=@("peanut"); city="Bengaluru"; budget=300} | 
 $token = (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/eval/token -ContentType application/json -Body $profile).token
 ~~~
 
-Create a Streamable HTTP connection to http://127.0.0.1:8000/mcp in MCP Inspector. Add the request header Authorization with value Bearer followed by a space and the token. Each call to the token endpoint creates a fresh test user. Signup and login use separate endpoints for durable accounts. Login rotates the bearer token.
+Create a Streamable HTTP connection to http://127.0.0.1:8000/mcp in MCP Inspector. Add the request header Authorization with value Bearer followed by a space and the token. Each call to the token endpoint creates a fresh test user. Signup and login use separate endpoints for durable accounts. Login rotates the bearer token. Sessions expire after 24 hours. Tokens created before expiry tracking was introduced are invalid. Sign in again or request a fresh evaluation token. Authenticated `POST /api/logout` invalidates the session, checkout preview and active group link.
+
+The application limits requests per client IP over a rolling minute to 15 login attempts, 10 signups and 120 evaluation tokens. Counters are per process. For public hosting, configure HTTPS, trusted proxy addresses and shared rate limits at the gateway. Keep the Mastra service and database private. The browser holds its token in session storage. The live app uses a same-origin content policy and disables API response caching.
+
+Run `python -m unittest test_security test_genie -v` for session and ordering regressions.
 
 Start with search_restaurants, choose a dish_id, then use add_to_cart and view_cart. To change quantities use operation set; quantity zero removes an item. To swap, use operation swap and replace_dish_id. Show the preview_order result before asking permission to place_order. Pass its confirmation_id after approval. For totals above ₹2,000 obtain an additional approval before setting confirm_high_value. track_order and cancel_order take the resulting order_id.
 

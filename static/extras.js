@@ -80,7 +80,7 @@ function setMealSuggestion() {
   const meal = hour < 11 ? 'breakfast' : hour < 15 ? 'lunch' : hour < 18 ? 'a snack' : 'dinner';
   const suggestion = el('meal-suggestion');
   suggestion.dataset.prompt = 'Suggest something for ' + meal + ' within my budget.';
-  suggestion.textContent = 'Ideas for ' + meal;
+  suggestion.replaceChildren(el('chat-title').querySelector('svg').cloneNode(true), 'Ideas for ' + meal);
   suggestion.hidden = false;
 }
 
@@ -111,13 +111,13 @@ if (recognitionType) {
     recognition.onerror = () => voiceStatus('Voice input is unavailable. You can type your message.');
     recognition.onend = () => {
       recognition = null;
-      el('record-voice').textContent = 'Speak';
+      el('record-voice').querySelector('span').textContent = 'Speak';
       el('record-voice').setAttribute('aria-pressed', 'false');
       if (el('voice-status').textContent === 'Listening…') voiceStatus('');
     };
     try {
       recognition.start();
-      el('record-voice').textContent = 'Stop';
+      el('record-voice').querySelector('span').textContent = 'Stop';
       el('record-voice').setAttribute('aria-pressed', 'true');
       voiceStatus('Listening…');
     } catch {

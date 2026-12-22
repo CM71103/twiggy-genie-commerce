@@ -5,11 +5,13 @@ import json
 import secrets
 import time
 from contextlib import asynccontextmanager
+from collections import deque
 from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
+from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -34,6 +36,59 @@ async def lifespan(application):
 
 app = FastAPI(title="Twiggy Commerce", lifespan=lifespan)
 bearer = HTTPBearer()
+
+
+SESSION_SECONDS = 24 * 3600
+AUTH_LIMITS = {"/api/login": 15, "/api/signup": 10, "/api/eval/token": 120}
+attempts = {}
+
+
+def throttled(request):
+    path = request.url.path.rstrip("/")
+    if request.method != "POST" or path not in AUTH_LIMITS:
+        return False
+    now = time.monotonic()
+    key = (path, request.client.host if request.client else "unknown")
+    if key not in attempts and len(attempts) >= 4096:
+        for stale in [k for k, entries in attempts.items() if entries[-1] <= now - 60]:
+            del attempts[stale]
+        if len(attempts) >= 4096:
+            return True
+    entries = attempts.setdefault(key, deque())
+    while entries and entries[0] <= now - 60:
+        entries.popleft()
+    if len(entries) >= AUTH_LIMITS[path]:
+        return True
+    entries.append(now)
+    return False
+
+
+@app.middleware("http")
+async def browser_protections(request, call_next):
+    if throttled(request):
+        response = JSONResponse({"detail": "Too many attempts. Try again in a minute."},
+                                status_code=429, headers={"Retry-After": "60"})
+    else:
+        response = await call_next(request)
+    headers = response.headers
+    headers["X-Content-Type-Options"] = "nosniff"
+    headers["X-Frame-Options"] = "DENY"
+    headers["Referrer-Policy"] = "no-referrer"
+    headers["Permissions-Policy"] = "camera=(), geolocation=(), microphone=(self)"
+    if request.url.path.startswith(("/api/", "/mcp")):
+        headers["Cache-Control"] = "no-store"
+    if request.url.path not in {"/docs", "/redoc", "/docs/oauth2-redirect"}:
+        headers["Content-Security-Policy"] = (
+            "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
+            "form-action 'self'; script-src 'self'; style-src 'self'; connect-src 'self'"
+        )
+    return response
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error(request, exc):
+    # Do not echo passwords, bearer credentials or invite headers in validation responses.
+    return JSONResponse({"detail": "Check the submitted fields and try again."}, status_code=422)
 
 
 class Profile(BaseModel):
@@ -69,7 +124,8 @@ def password_hash(password, salt):
 
 def create_user(profile, **account):
     token = secrets.token_urlsafe(32)
-    db.users.insert_one({"token_hash": fingerprint(token), "profile": profile.model_dump(), **account})
+    db.users.insert_one({"token_hash": fingerprint(token), "token_expires": time.time() + SESSION_SECONDS,
+                         "profile": profile.model_dump(), **account})
     return token
 
 
@@ -96,12 +152,15 @@ def login(data: Login):
     if not row or not hmac.compare_digest(digest, row["password_hash"]):
         raise HTTPException(401, "Invalid email or password")
     token = secrets.token_urlsafe(32)
-    db.users.update_one({"_id": row["_id"]}, {"$set": {"token_hash": fingerprint(token)}})
+    db.users.update_one({"_id": row["_id"]}, {"$set": {"token_hash": fingerprint(token),
+                                                         "token_expires": time.time() + SESSION_SECONDS},
+                                         "$unset": {"preview": ""}})
     return {"token": token}
 
 
 def authenticate(token):
-    row = db.users.find_one({"token_hash": fingerprint(token)}, {"_id": 1})
+    row = db.users.find_one({"token_hash": fingerprint(token), "token_expires": {"$gt": time.time()}},
+                            {"_id": 1})
     return row["_id"] if row else None
 
 
@@ -111,6 +170,17 @@ def user(request: Request, auth: HTTPAuthorizationCredentials = Depends(bearer))
         raise HTTPException(401, "Invalid bearer token")
     request.state.user_id = uid
     return uid
+
+
+@app.post("/api/logout", status_code=204)
+async def logout(uid=Depends(user), auth: HTTPAuthorizationCredentials = Depends(bearer)):
+    # Match the current token too, so delayed logout cannot revoke a newer login.
+    await run_in_threadpool(
+        db.users.update_one, {"_id": uid, "token_hash": fingerprint(auth.credentials)},
+        {"$set": {"token_expires": 0, "token_hash": fingerprint(secrets.token_urlsafe(32))},
+         "$unset": {"preview": "", "share": ""}},
+    )
+    genie.conversations.pop(hashlib.sha256(auth.credentials.encode()).digest(), None)
 
 
 def read_profile(uid):

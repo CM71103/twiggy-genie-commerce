@@ -86,8 +86,12 @@ function respond(text) {
 
 el('account-nav').hidden = false;
 el('signout').hidden = true;
+el('meal-suggestion').hidden = false;
+el('meal-suggestion').dataset.prompt = 'Show me the sample menu';
+el('meal-suggestion').replaceChildren(el('chat-title').querySelector('svg').cloneNode(true), 'Sample menu');
 el('delivery-city').textContent = 'Interactive preview · Bengaluru';
 el('delivery-city').hidden = false;
+document.querySelector('.order-intro > p').classList.add('preview-note');
 document.querySelector('.order-intro > p').textContent = 'Sample menu only. No accounts or real orders.';
 el('approve').textContent = 'Finish demo checkout';
 el('approve').addEventListener('click', () => {
