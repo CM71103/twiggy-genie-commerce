@@ -22,7 +22,9 @@ LangGraph routes each turn between a deterministic approval step, a model step, 
 
 For a plain named dish and quantity with an empty cart, Genie can prepare a preview directly through MCP. This path handles an initial request or a follow-up to a budget-only clarification. It divides the remaining budget by quantity, verifies the dish name independently of restaurant and cuisine matches, and prefers standard portions, then higher dish ratings, shorter ETA and lower price. It rechecks the offer before adding. A recommendation still needs explicit checkout approval.
 
-When a recognized dish is unavailable, Genie can offer distinct alternatives sharing an ingredient or dish type. Choosing a substitute is a separate customer action. More complex conversations retain model orchestration so prior preferences can inform the next step.
+For simple requests with an empty cart, Genie searches the eligible city catalogue over MCP and ranks related dishes by ingredient and dish family inferred from names, cuisine affinity, dish rating, ETA and price. Variants of one dish are grouped. The catalogue does not provide complete ingredient lists. Saved and explicitly requested diet and allergy filters apply independently of ranking.
+
+For three or more portions, if no affordable match is available, Genie can display over-budget quotes. A quote expires after five minutes. Selecting one rechecks availability and asks for a separate budget approval before editing the cart. The existing checkout approval and additional confirmation above ₹2,000 still apply. Choosing a substitute is a separate customer action. More complex conversations retain model orchestration so prior preferences can inform the next step.
 
 ## Group carts, preferences and live tracking
 

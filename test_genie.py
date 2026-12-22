@@ -29,14 +29,14 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
             return self.cart, False
         if name == "search_restaurants":
             dishes = [d for d in self.menu if args.get("query", "") in d["name"].lower()
-                      and d["price"] <= args["max_price"]]
+                      and d["price"] <= args.get("max_price", float("inf"))]
             return {"restaurants": [{"name": "Example", "restaurant_id": "r", "dishes": dishes}]}, False
         if name == "add_to_cart":
             d = next(d for d in self.menu if d["dish_id"] == args["dish_id"])
             self.cart = dict(items=[dict(d, quantity=args["quantity"])], total=d["price"] * args["quantity"])
             return self.cart, False
         if name == "preview_order":
-            return dict(self.cart, confirmation_id="preview", requires_extra_confirmation=False), False
+            return dict(self.cart, confirmation_id="preview", requires_extra_confirmation=self.cart["total"] > 2000), False
         self.fail("Unexpected tool " + name)
 
     async def send(self, message):
@@ -104,3 +104,39 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
                    dish("Chicken Biryani", "plain"), dish("Chicken Biryani Wrap", "wrap")]
         self.assertEqual([d["dish_id"] for d in genie.rank_matches(choices, "chicken biryani")],
                          ["plain", "combo"])
+
+    async def test_bulk_quote_requires_separate_approvals(self):
+        self.menu = [dish("Kadai Paneer", "p", price=228)]
+        result = await self.send("order 10 paneer biryanis for the office")
+        self.assertTrue(result["options"][0]["over_budget"])
+        self.assertEqual(result["options"][0]["quantity"], 10)
+        self.assertFalse(self.cart["items"])
+        quote = [json.loads(e) async for e in genie.select_offer(self.session, self.state, "p", "auto", 500)]
+        self.assertIn("2280", quote[-1]["data"])
+        self.assertFalse(self.cart["items"])
+        preview = await self.send("yes")
+        self.assertEqual(preview["cart"]["total"], 2280)
+        self.assertFalse(preview["checkout"]["additional_confirmation"])
+        self.assertTrue((await self.send("yes"))["checkout"]["additional_confirmation"])
+        self.assertNotIn("place_order", [name for name, _ in self.calls])
+
+    async def test_bulk_quote_expiry(self):
+        self.menu = [dish("Kadai Paneer", "p", price=228)]
+        await self.send("order 10 paneer biryanis")
+        async for _ in genie.select_offer(self.session, self.state, "p", "auto", 500):
+            pass
+        self.state.pending["expires"] = 0
+        self.assertIn("expired", (await self.send("yes"))["reply"])
+        self.assertFalse(self.cart["items"])
+
+    async def test_filters_preserved_on_direct_search(self):
+        await self.send("chinese food, I am allergic to soy")
+        self.assertEqual(self.calls[1][1], dict(cuisine="chinese", allergens=["soy"], max_price=500))
+        self.assertFalse(self.cart["items"])
+
+    def test_related_dishes_prefer_ingredient_and_remove_duplicates(self):
+        choices = [dish("Chocolate Brownie", "a", rating=5), dish("Lemon Rice", "b"),
+                   dish("Butter Chicken", "c"), dish("Butter Chicken (Large)", "d", rating=5),
+                   dish("Mutton Biryani", "e")]
+        related = genie.related_dishes(choices, "chicken biryani")
+        self.assertEqual([d["dish_id"] for d in related], ["d", "b"])

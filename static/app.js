@@ -154,13 +154,13 @@ function displayOptions(items) {
     details.textContent = item.restaurant + ' · ' + money.format(item.price * item.quantity) +
       (item.quantity > 1 ? ' for ' + item.quantity : '') + ' · ' + item.eta + ' min';
     const action = document.createElement('span');
-    action.textContent = 'Add & review';
-    choice.setAttribute('aria-label', 'Add & review ' + item.name + ' from ' + item.restaurant);
+    action.textContent = item.over_budget ? 'Review budget increase' : 'Add & review';
+    choice.setAttribute('aria-label', action.textContent + ' ' + item.name + ' from ' + item.restaurant);
     choice.append(name, details, action);
     choice.addEventListener('click', () => {
       if (busy) return;
       for (const button of list.querySelectorAll('button')) button.disabled = true;
-      sendMessage('Add ' + item.name + ' and review', item.dish_id);
+      sendMessage(item.over_budget ? 'Review the price for ' + item.name : 'Add ' + item.name + ' and review', item.dish_id);
     });
     row.append(choice);
     list.append(row);

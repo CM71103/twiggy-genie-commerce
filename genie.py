@@ -9,6 +9,7 @@ import os
 import re
 import time
 from typing import Literal, TypedDict
+from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -121,6 +122,15 @@ async def invoke(session, name, args):
     return clean(data), result.isError
 
 
+def mcp_connection(token):
+    url = os.getenv("TWIGGY_MCP_URL", "http://127.0.0.1:8000/mcp")
+    options = {}
+    if urlsplit(url).hostname in {"127.0.0.1", "localhost", "::1"}:
+        # Keep loopback calls off environment proxies. Each user gets isolated headers.
+        options["httpx_client_factory"] = lambda **kwargs: httpx.AsyncClient(trust_env=False, **kwargs)
+    return streamablehttp_client(url, headers={"Authorization": "Bearer " + token}, **options)
+
+
 async def model(messages, tools):
     """Stream one Mastra model step without giving the sidecar commerce credentials."""
     url = os.getenv("TWIGGY_MASTRA_URL", "http://127.0.0.1:8100").rstrip("/")
@@ -206,7 +216,7 @@ def constrain_search(args, state, cart, default_budget):
 def offered_dishes(data, filters, cart, quantity, restrict_restaurant=None):
     restaurant_ids = {item["restaurant_id"] for item in cart["items"]}
     return [
-        dict(dish, restaurant=restaurant["name"], filters=filters, quantity=quantity)
+        dict(dish, restaurant=restaurant["name"], cuisine=restaurant.get("cuisine", ""), filters=filters, quantity=quantity)
         for restaurant in data.get("restaurants", [])
         if (not restaurant_ids or restaurant["restaurant_id"] in restaurant_ids)
         and (restrict_restaurant is None or restaurant["restaurant_id"] == restrict_restaurant)
@@ -290,22 +300,71 @@ DISH_TERMS = {"chicken", "paneer", "mutton", "prawn", "fish", "egg", "tofu",
               "biryani", "dosa", "pizza", "noodles", "roll", "paratha", "rice"}
 
 
+CUISINES = {"chinese", "north indian", "south indian", "seafood", "street food", "healthy", "desserts"}
+PROTEINS = {"chicken", "paneer", "prawn", "fish", "mutton", "egg", "tofu", "crab"}
+DISH_TERMS |= PROTEINS | {"curry", "salad", "bowl", "soup", "sandwich", "burger", "chaat"}
+FAMILIES = ({"rice", "biryani", "pulao", "khichdi"}, {"roll", "wrap", "sandwich"},
+            {"idli", "dosa", "upma"}, {"salad", "sprouts", "bowl"}, {"fish", "prawn", "crab"})
+
+
 def related_dishes(choices, name):
     terms = set(name.split()) & DISH_TERMS
+    relatives = set().union(*(group for group in FAMILIES if terms & group))
+    preferred = {d["cuisine"] for d in choices if d.get("cuisine") and terms <= set(d["name"].casefold().split())}
     if "biryani" in terms:
-        terms.add("rice")
-    unique = {}
-    for dish in sorted(choices, key=lambda d: (-d["rating"], d["eta"], d["price"])):
+        preferred.update({"Biryani", "North Indian", "South Indian"})
+    ranked = []
+    for dish in choices:
         base = dish["name"].casefold().split(" (")[0]
-        if terms.intersection(base.split()):
-            unique.setdefault(base, dish)
+        words = set(base.split())
+        shared = terms & words
+        if not (shared or relatives & words):
+            continue
+        if terms & PROTEINS and words & (PROTEINS - terms):
+            continue
+        score = (5 * len(shared & PROTEINS) + 3 * len(shared - PROTEINS)
+                 + 2 * bool(relatives & words) + (dish.get("cuisine") in preferred))
+        ranked.append(((-score, -dish["rating"], dish["eta"], dish["price"], dish["dish_id"]), base, dish))
+    unique = {}
+    for _, base, dish in sorted(ranked):
+        unique.setdefault(base, dish)
     return list(unique.values())[:4]
+
+
+def browse_request(message):
+    """Recognize simple catalogue filters. Unknown modifiers stay with the agent."""
+    text = " ".join(message.casefold().split()).strip(" .!")
+    text = REQUEST_BUDGET.sub(" ", text, count=1)
+    text = AVOID.sub(" ", text).replace(",", " ")
+    text = re.sub(r"\b(?:i am|i'm|please|show me|i want|a|some|food|meal|lunch|dinner|breakfast|vegetarian|veg|jain)\b", " ", text)
+    text = " ".join(text.split())
+    if text in CUISINES or text == "dessert":
+        return {"cuisine": "desserts" if text == "dessert" else text}
+    if not text and re.search(r"\b(?:jain|vegetarian|veg|food|meal|lunch|dinner|breakfast)\b", message, re.I):
+        return {}
+    return None
+
+
+def simple_dish(message):
+    text = " ".join(message.casefold().split()).strip(" .!")
+    text = re.sub(r"^(?:i want|show me|can i get) | please$", "", text)
+    words = text.split()
+    if 2 <= len(words) <= 4 and set(words) <= DISH_TERMS | {"fried", "butter", "masala", "kadai", "tikka"}:
+        return text
+    return None
 
 
 def offer_cards(state, dishes):
     state.offers = {d["dish_id"]: dict(d, expires=time.monotonic() + 300) for d in dishes}
-    return [{key: d[key] for key in ("dish_id", "name", "price", "eta", "restaurant", "quantity")}
-            for d in dishes]
+    return [{key: d[key] for key in ("dish_id", "name", "price", "eta", "restaurant", "quantity",
+                                      "over_budget") if key in d} for d in dishes]
+
+
+def show_choices(emit, state, reply, dishes):
+    state.history.append({"role": "assistant", "content": reply})
+    emit(event("reply", reply))
+    if dishes:
+        emit(event("options", offer_cards(state, dishes)))
 
 
 async def select_offer(session, state, dish_id, language, default_budget, *, recommended=False):
@@ -320,7 +379,9 @@ async def select_offer(session, state, dish_id, language, default_budget, *, rec
         yield event("reply", "I couldn’t check the cart. Try reviewing it before adding a dish.")
         return
     filters = constrain_search(offer["filters"], state, cart, default_budget)
-    if recommended and cart["items"]:
+    if offer.get("over_budget"):
+        filters["max_price"] = offer["price"]
+    if (recommended or offer.get("over_budget")) and cart["items"]:
         yield event("reply", "Your cart changed. Please review it before adding another dish.")
         return
     # Match the original dish by ID within a fresh eligible search.
@@ -332,13 +393,24 @@ async def select_offer(session, state, dish_id, language, default_budget, *, rec
     if failed or not matches:
         yield event("reply", "That choice changed or no longer fits the cart. Ask for fresh options.")
         return
-    yield event("tool", "add_to_cart")
     args = {
         "dish_id": dish_id, "quantity": offer["quantity"], "max_unit_price": offer["price"],
         "max_eta": offer["eta"], **{key: filters[key] for key in ("diet", "allergens") if key in filters}
     }
     if state.budget is not None:
         args["budget"] = state.budget
+    if offer.get("over_budget"):
+        total = round(offer["price"] * offer["quantity"], 2)
+        limit = min(default_budget, state.budget) if state.budget is not None else default_budget
+        state.pending = {"edit": dict(args, approved_total=total), "expires": offer["expires"]}
+        summary = f"{offer['quantity']} × {offer['name']} · {offer['restaurant']}."
+        reply = summary + localize(language,
+            f" This edit would cost ₹{total:g}, above your ₹{limit:g} budget. Update your cart for ₹{total:g}?",
+            f" Total ₹{total:g} hai, budget ₹{limit:g} se zyada. Cart update kar doon?")
+        state.history.append({"role": "assistant", "content": reply})
+        yield event("reply", reply)
+        return
+    yield event("tool", "add_to_cart")
     _, failed = await invoke(session, "add_to_cart", args)
     if failed:
         yield event("reply", "I couldn’t add that dish to your current cart. Review the cart before trying again.")
@@ -375,6 +447,9 @@ async def handle_confirmation(session, state, message, language):
         return
     yes = message.strip().lower().rstrip(".!") in APPROVALS
     if yes and previous and "edit" in previous:
+        if "expires" in previous and previous["expires"] <= time.monotonic():
+            yield event("reply", "That quote expired. Ask for fresh choices.")
+            return
         yield event("tool", "add_to_cart")
         result, failed = await invoke(session, "add_to_cart", previous["edit"])
         if failed:
@@ -466,11 +541,6 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
         emit(event("reply", reply))
         return {"route": "done"}
 
-    catalog = (await session.list_tools()).tools
-    tools = [
-        {"name": tool.name, "description": tool.description or tool.name, "schema": tool.inputSchema}
-        for tool in catalog if tool.name != "place_order"
-    ]
     conversation.history.append({"role": "user", "content": turn["message"]})
     instructions = SYSTEM
     if turn["language"] == "hinglish":
@@ -497,14 +567,54 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     # Leave richer histories to the model so earlier preferences are respected.
     previous = [m["content"] for m in conversation.history if m["role"] == "user"][:-1]
     meal = meal_request(turn["message"])
-    if (name or meal) and not cart["items"] and all(map(budget_only, previous)):
-        criteria = meal[0] if meal else {"query": name}
+    simple = not cart["items"] and all(map(budget_only, previous))
+    if simple and not meal and not name and turn["language"] != "hinglish":
+        text = " ".join(turn["message"].casefold().split()).strip(" .!")
+        if re.fullmatch(r"(?:make it|make that|change it to) (?:\d+|one|two|three|four|five|ten)", text):
+            show_choices(emit, conversation, localize(turn["language"],
+                "Your cart is empty. Which dish would you like?", "Cart khaali hai. Kaunsi dish chahiye?"), [])
+            return {"route": "done"}
+        if re.fullmatch(r"something(?: (?:nice|good|tasty|delicious))?", text):
+            show_choices(emit, conversation, localize(turn["language"],
+                "What dish or cuisine are you in the mood for?", "Kaunsi dish ya cuisine chahiye?"), [])
+            return {"route": "done"}
+        browse = browse_request(text)
+        requested = simple_dish(text)
+        if browse is not None or requested:
+            filters = constrain_search(browse or {}, conversation, cart, turn["default_budget"])
+            emit(event("tool", "search_restaurants"))
+            data, failed = await invoke(session, "search_restaurants", filters)
+            if not failed:
+                choices = offered_dishes(data, filters, cart, conversation.quantity)
+                if requested:
+                    matches = rank_matches(choices, requested)
+                    ranked = matches or related_dishes(choices, requested)
+                else:
+                    ranked = sorted(choices, key=lambda d: (-d["rating"], d["eta"], d["price"]))
+                    if re.search(r"\b(lunch|dinner|breakfast|meal)\b", text):
+                        ranked = rank_meals(ranked, False)
+                if not ranked:
+                    reply = "I couldn’t find a match within your preferences. Which other dish would you like?"
+                elif requested and not matches:
+                    reply = f"I couldn’t find {requested} within your preferences. Would you like one of these instead?"
+                else:
+                    reply = "Which would you like to add and review?"
+                show_choices(emit, conversation, reply, ranked[:4])
+                return {"route": "done"}
+    if (name or meal) and simple:
+        criteria = meal[0] if meal else {}
         filters = constrain_search(criteria, conversation, cart, turn["default_budget"])
+        # Bulk quotes may exceed the budget, but may never relax diet, allergy or ETA filters.
+        bulk = bool(name and conversation.quantity > 2)
+        unit_cap = filters["max_price"]
+        if bulk:
+            filters.pop("max_price")
         emit(event("tool", "search_restaurants"))
         data, failed = await invoke(session, "search_restaurants", filters)
         if not failed:
             choices = offered_dishes(data, filters, cart, conversation.quantity)
-            exact = rank_meals(choices, meal[1]) if meal else rank_matches(choices, name)
+            affordable = [d for d in choices if d["price"] <= unit_cap]
+            exact = rank_meals(affordable, meal[1]) if meal else rank_matches(affordable, name)
             if exact:
                 offer_cards(conversation, exact[:1])
                 async for item in select_offer(session, conversation, exact[0]["dish_id"], turn["language"],
@@ -519,20 +629,29 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
                 emit(event("reply", reply))
                 return {"route": "done"}
             if set(name.split()) & DISH_TERMS:
-                filters.pop("query")
-                emit(event("tool", "search_restaurants"))
-                data, failed = await invoke(session, "search_restaurants", filters)
-                if not failed:
-                    alternatives = related_dishes(offered_dishes(data, filters, cart, conversation.quantity), name)
+                quoted = rank_matches(choices, name) if bulk else []
+                alternatives = [] if quoted else related_dishes(affordable, name)
+                if bulk and not alternatives:
+                    quoted = quoted[:4] or related_dishes(choices, name)
+                if quoted:
+                    limit = unit_cap * conversation.quantity
+                    alternatives = [dict(d, over_budget=True) for d in quoted]
+                    reply = localize(turn["language"],
+                        f"I couldn’t find {conversation.quantity} portions of {name} within ₹{limit:g}. "
+                        "These totals exceed your budget. Choose one to review the increase before adding anything.",
+                        f"{conversation.quantity} portions ₹{limit:g} mein nahi mile. Budget badhane se pehle total review karein.")
+                else:
                     reply = localize(turn["language"],
                         f"I couldn’t find {name} for {conversation.quantity} within your preferences and budget. "
                         + ("Would you like one of these instead?" if alternatives else "Which other dish would you like?"),
                         f"{name.title()} aapke budget aur preferences mein nahi mili. Koi aur dish try karein?")
-                    conversation.history.append({"role": "assistant", "content": reply})
-                    emit(event("reply", reply))
-                    if alternatives:
-                        emit(event("options", offer_cards(conversation, alternatives)))
-                    return {"route": "done"}
+                show_choices(emit, conversation, reply, alternatives)
+                return {"route": "done"}
+    catalog = (await session.list_tools()).tools
+    tools = [
+        {"name": tool.name, "description": tool.description or tool.name, "schema": tool.inputSchema}
+        for tool in catalog if tool.name != "place_order"
+    ]
     return {
         "route": "model", "tools": tools, "choices": [], "steps": 0, "searched": False,
         "named_miss": False, "cart": cart,
@@ -686,8 +805,7 @@ async def run(session, state, message, language="auto", usual=None, default_budg
 async def chat(turn: Turn, request: Request, auth: HTTPAuthorizationCredentials = Depends(bearer)):
     async def stream():
         try:
-            async with streamablehttp_client(os.getenv("TWIGGY_MCP_URL","http://127.0.0.1:8000/mcp"),
-                      headers={"Authorization":"Bearer " + auth.credentials}) as (reader, writer, _):
+            async with mcp_connection(auth.credentials) as (reader, writer, _):
                 async with ClientSession(reader, writer) as session:
                     await session.initialize()
                     key = hashlib.sha256(auth.credentials.encode()).digest()
@@ -721,8 +839,7 @@ async def chat(turn: Turn, request: Request, auth: HTTPAuthorizationCredentials 
 @router.get("/api/genie/cart")
 async def cart_panel(response: Response, auth: HTTPAuthorizationCredentials = Depends(bearer)):
     try:
-        async with streamablehttp_client(os.getenv("TWIGGY_MCP_URL","http://127.0.0.1:8000/mcp"),
-                   headers={"Authorization":"Bearer " + auth.credentials}) as (reader, writer, _):
+        async with mcp_connection(auth.credentials) as (reader, writer, _):
             async with ClientSession(reader, writer) as session:
                 await session.initialize()
                 data, failed = await invoke(session, "view_cart", {})

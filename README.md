@@ -80,11 +80,19 @@ Keep MongoDB and Mastra on a private network. Use a persistent MongoDB replica s
 
 The official v1 archive contains 120 restaurants, 3,000 dishes and 40 sample intents. The evaluation runner reads those intents directly. Development checks do not count toward the required 25 official cases.
 
+### Latest full run with ranked alternatives
+
+All 40 original v1 prompts completed with fresh local users and three workers. **37/40 passed (92.5%)** with zero observed cart or checkout constraint violations and no placement attempts. Mean time per case fell from 29.49 to 2.735 seconds, including verification reads. The run averaged 2.125 traced calls. Estimated model cost was $0.009739 at the rates below. Actual billing is unknown.
+
+Genie handles recognized filters, simple dish requests and empty-cart clarifications directly. Only one case in this run recorded model usage. More complex conversations still use Mastra and can take longer. These measurements describe this local workload.
+
+Cases 5, 15 and 29 still require customer decisions because Pune and Delhi lack the requested biryanis. In separate follow-ups, selecting a related dish reached checkout in both cities. For case 5, choosing ten ₹228 paneer portions left the cart empty until the customer approved the ₹2,280 total above their ₹400 budget. The next yes triggered a second checkout prompt. No purchase was made. These follow-ups are excluded from the 37/40 score.
+
 ### Immediate checkout previews
 
 For explicit requests to order a spicy, mild or light meal, Genie can select a matching dish and show the checkout preview immediately. It still asks for approval before purchase. Budget-only messages still trigger a preference question. The catalogue has no nutrition data, so light meals use dish types such as salad, sprouts, idli and khichdi.
 
-**Latest full official v1 rerun on commit `1358c48` — 37/40 passed (92.5%).** All 40 original prompts completed with fresh local users, no retries and no simulated selections. Cases 1 and 2 now preview a ₹272 vegetarian dosa and a ₹483 Jain-friendly sprouts chaat. Every previously passing case still passed. Cases 5, 15 and 29 remain unresolved because the supplied Pune and Delhi menus have no biryani.
+**Earlier full official v1 rerun on commit `1358c48` — 37/40 passed (92.5%).** All 40 original prompts completed with fresh local users, no retries and no simulated selections. Cases 1 and 2 now preview a ₹272 vegetarian dosa and a ₹483 Jain-friendly sprouts chaat. Every previously passing case still passed. Cases 5, 15 and 29 remain unresolved because the supplied Pune and Delhi menus have no biryani.
 
 The run recorded zero observed constraint violations and zero placement attempts. It averaged 2.95 traced tool calls and 29.49 seconds per case with three workers. Estimated model cost was $0.123081 at the rates below. Actual billing is unknown.
 
