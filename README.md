@@ -80,7 +80,13 @@ Keep MongoDB and Mastra on a private network. Use a persistent MongoDB replica s
 
 The official v1 archive contains 120 restaurants, 3,000 dishes and 40 sample intents. The evaluation runner reads those intents directly. Development checks do not count toward the required 25 official cases.
 
-### Latest official v1 results
+### Immediate checkout previews
+
+For explicit requests to order a spicy, mild or light meal, Genie can select a matching dish and show the checkout preview immediately. It still asks for approval before purchase. Budget-only messages still trigger a preference question. The catalogue has no nutrition data, so light meals use dish types such as salad, sprouts, idli and khichdi.
+
+A targeted rerun of cases 1, 2, 5, 8, 15, 22, 29 and 36 passed 5/8 with zero observed constraint violations. Cases 1 and 2 now preview a ₹272 vegetarian dosa and a ₹483 Jain-friendly sprouts chaat respectively. The three unavailable biryani cases remain unresolved. This targeted run is separate from the last full run below.
+
+### Previous full official v1 results
 
 **35/40 passed (87.5%)** after adding direct previews for unambiguous quantity requests. The run used fresh local profiles and the original prompts. There were zero observed cart or checkout constraint violations and zero placement attempts. Mean latency was 38.56 seconds per case with provider pacing, and the mean was 2.825 traced tool calls. Observed usage cost an estimated $0.118651 at the rates below, including one interrupted attempt on case 33 that completed on retry. Actual billing is unknown.
 

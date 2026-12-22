@@ -43,6 +43,32 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
         events = [json.loads(e) async for e in genie.run(self.session, self.state, message)]
         return {e["type"]: e["data"] for e in events}
 
+    async def test_spicy_order_previews_with_constraints(self):
+        self.menu = [dish("Kadai Paneer", "p")]
+        result = await self.send("order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian")
+        self.assertIn("checkout", result)
+        self.assertEqual(self.calls[1][1], dict(min_spice=4, max_eta=30, diet="veg",
+                                               allergens=["peanuts"], max_price=300))
+        self.assertIn("Kadai Paneer", result["reply"])
+        self.assertNotIn("options", result)
+
+    async def test_light_lunch_skips_heavier_dishes(self):
+        self.menu = [dish("Paneer Butter Masala", "p", rating=5), dish("Sprouts Chaat", "s")]
+        result = await self.send("get me a light jain lunch")
+        self.assertEqual(self.calls[1][1]["diet"], "jain")
+        self.assertIn("Sprouts Chaat", result["reply"])
+        self.assertIn("checkout", result)
+
+    async def test_no_light_match_does_not_edit(self):
+        result = await self.send("get me a light lunch")
+        self.assertNotIn("checkout", result)
+        self.assertFalse(self.cart["items"])
+
+    def test_meal_preview_requires_permission(self):
+        for message in ("show me a spicy meal", "order something under 300", "order something not spicy",
+                        "order spicy food without sesame", "get me a light lunch from Spice House"):
+            self.assertIsNone(genie.meal_request(message))
+
     async def test_budget_then_quantity(self):
         self.assertIn("?", (await self.send("under 300"))["reply"])
         self.assertFalse(self.calls)

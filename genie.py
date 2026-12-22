@@ -220,6 +220,44 @@ def budget_only(message):
                 or HINGLISH_BUDGET.fullmatch(text))
 
 
+def meal_request(message):
+    """Only pick on explicit order requests with fully understood meal preferences."""
+    text = " ".join(message.casefold().split()).rstrip(".!")
+    command = re.fullmatch(r"(?:please )?(?:order(?: me)?|get me|bring me|pick(?: me)?) (.+)", text)
+    if not command:
+        return None
+    text = command[1]
+    for pattern in (REQUEST_ETA, REQUEST_BUDGET, AVOID):
+        text = pattern.sub(" ", text, count=1 if pattern != AVOID else 0)
+    words = set(re.findall(r"[^\s,.!]+", text))
+    allowed = {"a", "some", "something", "food", "meal", "breakfast", "lunch", "dinner",
+               "that", "arrives", "i", "am", "i'm", "vegetarian", "veg", "jain", "please",
+               "light", "spicy", "mild", "and"}
+    if words - allowed or not words.intersection({"light", "spicy", "mild"}):
+        return None
+    if {"spicy", "mild"} <= words:
+        return None
+    filters = {}
+    if "spicy" in words:
+        filters["min_spice"] = 4
+    if "mild" in words:
+        filters["max_spice"] = 2
+    return filters, "light" in words
+
+
+def rank_meals(choices, light):
+    # The catalogue has no nutrition field. Use dish types as a light-meal heuristic.
+    candidates = []
+    for dish in choices:
+        name = dish["name"].casefold()
+        if re.search(r"\b(brownie|custard|gulab jamun|rasmalai|chikki|ice cream|cake)\b", name):
+            continue
+        if light and not re.search(r"\b(salad|sprouts|khichdi|idli|upma|soup|poha)\b", name):
+            continue
+        candidates.append(dish)
+    return sorted(candidates, key=lambda d: (-d["rating"], d["eta"], d["price"], d["dish_id"]))
+
+
 def quantified_dish(message):
     """Recognize plain dish requests with a quantity, leaving complex requests to the model."""
     count = r"(?:[1-9][0-9]?|one|two|three|four|five|ten)"
@@ -458,17 +496,27 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     # A budget-only clarification carries no extra preferences beyond the stored cap.
     # Leave richer histories to the model so earlier preferences are respected.
     previous = [m["content"] for m in conversation.history if m["role"] == "user"][:-1]
-    if name and not cart["items"] and all(map(budget_only, previous)):
-        filters = constrain_search({"query": name}, conversation, cart, turn["default_budget"])
+    meal = meal_request(turn["message"])
+    if (name or meal) and not cart["items"] and all(map(budget_only, previous)):
+        criteria = meal[0] if meal else {"query": name}
+        filters = constrain_search(criteria, conversation, cart, turn["default_budget"])
         emit(event("tool", "search_restaurants"))
         data, failed = await invoke(session, "search_restaurants", filters)
         if not failed:
-            exact = rank_matches(offered_dishes(data, filters, cart, conversation.quantity), name)
+            choices = offered_dishes(data, filters, cart, conversation.quantity)
+            exact = rank_meals(choices, meal[1]) if meal else rank_matches(choices, name)
             if exact:
                 offer_cards(conversation, exact[:1])
                 async for item in select_offer(session, conversation, exact[0]["dish_id"], turn["language"],
                                                turn["default_budget"], recommended=True):
                     emit(item)
+                return {"route": "done"}
+            if meal:
+                reply = localize(turn["language"],
+                    "I couldn’t find a meal that fits all your preferences. What would you like to change?",
+                    "Aapki preferences se koi meal match nahi hua. Kya badalna chahenge?")
+                conversation.history.append({"role": "assistant", "content": reply})
+                emit(event("reply", reply))
                 return {"route": "done"}
             if set(name.split()) & DISH_TERMS:
                 filters.pop("query")
