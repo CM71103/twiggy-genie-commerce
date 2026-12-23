@@ -14,6 +14,8 @@ let googleOnboarding = false;
 let busy = false;
 let cartVersion = 0;
 let cartSignature = null;
+let currentProfile = null;
+let supportedCities = ['Bengaluru', 'Mumbai', 'Delhi', 'Hyderabad', 'Pune', 'Chennai'];
 
 function showAccount() {
   el('workspace').hidden = !token;
@@ -23,33 +25,122 @@ function showAccount() {
     addMessage('What sounds good today? Try a dish, a cuisine or one of these shortcuts.', 'genie');
   }
   if (token) showDeliveryCity(token);
-  else el('delivery-city').hidden = true;
+  else {
+    currentProfile = null;
+    el('delivery-city').hidden = true;
+    el('change-location').hidden = true;
+    el('location-panel').hidden = true;
+  }
   document.dispatchEvent(new Event('twiggy:session'));
+}
+
+function renderLocation(profile) {
+  currentProfile = profile;
+  const label = profile.address ? profile.city + ' · ' + profile.address : profile.city;
+  el('delivery-city').textContent = 'Delivering in ' + label;
+  el('delivery-city').hidden = false;
+  el('change-location').hidden = false;
+  el('location-city').value = profile.city || '';
+  el('location-address').value = profile.address || '';
+  renderCityChips(profile.city || '');
+}
+
+function renderCityChips(activeCity) {
+  const container = el('city-chips');
+  if (!container) return;
+  container.replaceChildren();
+  const norm = activeCity.trim().toLowerCase().replace('bangalore', 'bengaluru');
+  for (const city of supportedCities) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = city;
+    const isCurrent = city.toLowerCase() === norm;
+    btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
+    btn.addEventListener('click', () => saveLocation({city, address: el('location-address').value.trim()}));
+    container.append(btn);
+  }
+}
+
+function setLocationPanel(open) {
+  el('location-panel').hidden = !open;
+  el('change-location').setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (open) {
+    el('location-status').hidden = true;
+    el('location-city').focus();
+  }
 }
 
 async function showDeliveryCity(authToken) {
   try {
-    const response = await fetch('/api/profile', {
-      cache: 'no-store', headers: {Authorization: 'Bearer ' + authToken}
-    });
-    if (!response.ok) return;
-    const {city} = await response.json();
-    if (token !== authToken || !city) return;
-    el('delivery-city').textContent = 'Delivering in ' + city;
-    el('delivery-city').hidden = false;
+    const [profileRes, citiesRes] = await Promise.all([
+      fetch('/api/profile', {cache: 'no-store', headers: {Authorization: 'Bearer ' + authToken}}),
+      fetch('/api/cities', {cache: 'no-store'}).catch(() => null),
+    ]);
+    if (citiesRes?.ok) {
+      const {cities} = await citiesRes.json();
+      if (Array.isArray(cities) && cities.length) supportedCities = cities;
+    }
+    if (!profileRes.ok) return;
+    const profile = await profileRes.json();
+    if (token !== authToken || !profile.city) return;
+    renderLocation(profile);
   } catch {
     // Chat and checkout still work if the location label cannot load.
   }
 }
 
+async function saveLocation(payload) {
+  if (!token || busy) return;
+  el('save-location').disabled = true;
+  el('detect-location').disabled = true;
+  for (const btn of el('city-chips').querySelectorAll('button')) btn.disabled = true;
+  el('location-status').hidden = true;
+  try {
+    const response = await fetch('/api/profile', {
+      method: 'PATCH',
+      headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
+      body: JSON.stringify(payload),
+    });
+    if (response.status === 401 || response.status === 403) {
+      expireSession();
+      return;
+    }
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not update location.');
+    renderLocation(data.profile);
+    if (data.city_changed) {
+      el('checkout').hidden = true;
+      el('placed').hidden = true;
+      displayCart({items: [], total: 0});
+      addMessage('Delivering in ' + data.profile.city + '. Ask Genie for dishes here.', 'trace');
+      document.dispatchEvent(new CustomEvent('twiggy:location', {detail: data}));
+    }
+    const note = data.snapped_to_centre
+      ? 'Nearest Twiggy city: ' + data.profile.city + '.'
+      : 'Delivery location updated to ' + data.profile.city + (data.profile.address ? ' · ' + data.profile.address : '') + '.';
+    el('location-status').textContent = note;
+    el('location-status').hidden = false;
+  } catch (error) {
+    el('location-status').textContent = error.message;
+    el('location-status').hidden = false;
+  } finally {
+    el('save-location').disabled = false;
+    el('detect-location').disabled = false;
+    for (const btn of el('city-chips').querySelectorAll('button')) btn.disabled = false;
+  }
+}
+
 function expireSession() {
   token = null;
+  currentProfile = null;
   sessionStorage.removeItem('twiggyToken');
   sessionStorage.removeItem('twiggyActiveOrders');
   sessionStorage.removeItem('twiggyActiveInvite');
   el('messages').replaceChildren();
   el('placed').hidden = true;
   el('checkout').hidden = true;
+  el('location-panel').hidden = true;
+  el('change-location').hidden = true;
   el('starters').hidden = false;
   el('message').value = '';
   displayCart({items: [], total: 0});
@@ -238,6 +329,39 @@ el('compose').addEventListener('submit', event => {
 });
 el('approve').addEventListener('click', () => sendMessage('Yes'));
 el('review-order').addEventListener('click', () => sendMessage('Preview my cart'));
+el('change-location').addEventListener('click', () => setLocationPanel(el('location-panel').hidden));
+el('close-location').addEventListener('click', () => setLocationPanel(false));
+el('location-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const city = el('location-city').value.trim();
+  const address = el('location-address').value.trim();
+  if (!city) return;
+  saveLocation({city, address});
+});
+if ('geolocation' in navigator) {
+  el('detect-location').hidden = false;
+  el('detect-location').addEventListener('click', () => {
+    if (!token || busy) return;
+    el('detect-location').disabled = true;
+    el('location-status').textContent = 'Detecting your location…';
+    el('location-status').hidden = false;
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        saveLocation({
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          address: el('location-address').value.trim(),
+        });
+      },
+      () => {
+        el('detect-location').disabled = false;
+        el('location-status').textContent = 'Location access is unavailable. Choose a city above instead.';
+        el('location-status').hidden = false;
+      },
+      {enableHighAccuracy: false, timeout: 8000, maximumAge: 60000}
+    );
+  });
+}
 
 async function sendMessage(message, dishId) {
   if (!message || busy || !token) return;

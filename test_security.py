@@ -95,3 +95,54 @@ class SessionTests(unittest.TestCase):
             for entries in main.attempts.values():
                 entries[0] -= 61
             self.assertEqual(self.client.post("/api/login", json={}).status_code, 422)
+
+    def test_location_update_clears_cart_on_city_change(self):
+        with patch.object(main, "db") as db, patch.object(main, "authenticate", return_value="owner"), \
+                patch.dict(main.genie.conversations, {}, clear=True):
+            db.users.find_one.return_value = {"profile": {
+                "diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500,
+                "address": "MG Road", "latitude": 12.97, "longitude": 77.59,
+            }}
+            same_city = self.client.patch(
+                "/api/profile", headers={"Authorization": "Bearer session"},
+                json={"city": "Bangalore", "address": "Indiranagar"},
+            )
+            self.assertEqual(same_city.status_code, 200)
+            self.assertFalse(same_city.json()["city_changed"])
+            self.assertEqual(same_city.json()["profile"]["city"], "Bengaluru")
+            self.assertEqual(same_city.json()["profile"]["address"], "Indiranagar")
+            _, update = db.users.update_one.call_args.args
+            self.assertEqual(set(update["$unset"]), {"preview"})
+
+            changed_city = self.client.patch(
+                "/api/profile", headers={"Authorization": "Bearer session"},
+                json={"city": "Mumbai", "address": "Bandra"},
+            )
+            self.assertEqual(changed_city.status_code, 200)
+            self.assertTrue(changed_city.json()["city_changed"])
+            self.assertEqual(changed_city.json()["profile"]["city"], "Mumbai")
+            self.assertNotIn("latitude", changed_city.json()["profile"])
+            _, update = db.users.update_one.call_args.args
+            self.assertEqual(set(update["$unset"]), {"preview", "cart", "share"})
+
+    def test_detect_nearest_city_snaps_far_coordinates(self):
+        with patch.object(main, "db") as db, patch.object(main, "authenticate", return_value="owner"):
+            db.users.find_one.return_value = {"profile": {
+                "diet": "veg", "allergens": [], "city": "Bengaluru", "budget": 500, "address": "",
+            }}
+            near = self.client.patch(
+                "/api/profile", headers={"Authorization": "Bearer session"},
+                json={"latitude": 17.41, "longitude": 78.48},
+            )
+            self.assertEqual(near.status_code, 200)
+            self.assertEqual(near.json()["profile"]["city"], "Hyderabad")
+            self.assertFalse(near.json()["snapped_to_centre"])
+            self.assertAlmostEqual(near.json()["profile"]["latitude"], 17.41)
+
+            far = self.client.patch(
+                "/api/profile", headers={"Authorization": "Bearer session"},
+                json={"latitude": 40.71, "longitude": -74.0},
+            )
+            self.assertEqual(far.status_code, 200)
+            self.assertTrue(far.json()["snapped_to_centre"])
+            self.assertNotIn("latitude", far.json()["profile"])

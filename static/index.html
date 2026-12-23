@@ -7,10 +7,10 @@
   <meta name="referrer" content="no-referrer">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
   <title>Genie · Twiggy</title>
-  <link rel="stylesheet" href="./style.css?v=google-1">
+  <link rel="stylesheet" href="./style.css?v=location-1">
   <script src="./voice.js?v=2" defer></script>
-  <script src="./app.js?v=google-1" defer></script>
-  <script src="./extras.js?v=voice-1" defer></script>
+  <script src="./app.js?v=location-1" defer></script>
+  <script src="./extras.js?v=location-1" defer></script>
 </head>
 <body>
   <header class="topbar">
@@ -33,7 +33,15 @@
           <label id="password-field">Password<input type="password" name="password" placeholder="At least 8 characters" minlength="8" required autocomplete="current-password"></label>
           <fieldset id="profile" disabled hidden>
             <legend>Delivery preferences</legend>
-            <label>City<input name="city" placeholder="Bengaluru" maxlength="120" required></label>
+            <label>City<input name="city" list="city-options" placeholder="Bengaluru" maxlength="120" required></label>
+            <datalist id="city-options">
+              <option value="Bengaluru"></option>
+              <option value="Mumbai"></option>
+              <option value="Delhi"></option>
+              <option value="Hyderabad"></option>
+              <option value="Pune"></option>
+              <option value="Chennai"></option>
+            </datalist>
             <label>Delivery address<input name="address" maxlength="400" autocomplete="street-address"></label>
             <label>Diet<select name="diet"><option value="veg">Vegetarian</option><option value="jain">Jain</option><option value="eggetarian">Eggetarian</option><option value="nonveg">Non-vegetarian</option></select></label>
             <label>Allergens<input name="allergens" placeholder="Peanuts, milk"></label>
@@ -51,9 +59,34 @@
 
     <div id="workspace" hidden>
       <div class="order-intro menu-banner">
-        <div><p id="delivery-city" class="delivery-city" hidden></p><h1>What are you <em>craving?</em></h1></div>
+        <div>
+          <div class="location-bar">
+            <p id="delivery-city" class="delivery-city" hidden></p>
+            <button type="button" id="change-location" class="location-trigger" aria-expanded="false" aria-controls="location-panel" hidden>Change location</button>
+          </div>
+          <h1>What are you <em>craving?</em></h1>
+        </div>
         <p>Tell Genie your budget, dietary needs or delivery time.</p>
       </div>
+      <section id="location-panel" class="panel location-panel" aria-labelledby="location-title" hidden>
+        <div class="location-panel-head">
+          <div>
+            <h2 id="location-title">Delivery location</h2>
+            <p class="location-hint">Switch cities to browse all restaurants, or update your delivery address.</p>
+          </div>
+          <button type="button" id="close-location" class="quiet">Done</button>
+        </div>
+        <div id="city-chips" class="city-chips" role="group" aria-label="Available cities"></div>
+        <form id="location-form" class="location-form">
+          <label>City<input id="location-city" name="city" list="city-options" maxlength="120" required placeholder="Bengaluru"></label>
+          <label>Delivery address<input id="location-address" name="address" maxlength="400" placeholder="Area, street or landmark" autocomplete="street-address"></label>
+          <div class="location-actions">
+            <button type="submit" id="save-location" class="primary">Update location</button>
+            <button type="button" id="detect-location" class="quiet" hidden>Use current location</button>
+          </div>
+        </form>
+        <p id="location-status" class="inline-status" role="status" hidden></p>
+      </section>
       <div class="work-grid">
         <section class="panel chat" aria-labelledby="chat-title">
           <div class="panel-head"><h2 id="chat-title"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18a9 9 0 0 1-18 0ZM8 21h8M8 8c2-2-2-3 0-5m4 5c2-2-2-3 0-5m4 5c2-2-2-3 0-5"/></svg>Genie</h2></div>

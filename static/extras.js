@@ -179,6 +179,13 @@ el('usual-dish').addEventListener('click', () => {
   el('message').focus();
 });
 document.addEventListener('twiggy:session', syncExtras);
+document.addEventListener('twiggy:location', () => {
+  if (activeInvite) {
+    setInvite(null);
+    shareStatus('Group link closed when the delivery city changed.');
+  }
+  loadUsual();
+});
 document.addEventListener('twiggy:order', ({detail}) => {
   if (activeInvite) {
     setInvite(null);

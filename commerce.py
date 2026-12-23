@@ -106,6 +106,39 @@ def eligible(d, diet, avoided):
 
 CENTRES = {"bengaluru":(12.972,77.595),"bangalore":(12.972,77.595),"mumbai":(19.076,72.878),
            "delhi":(28.614,77.209),"hyderabad":(17.385,78.487),"pune":(18.520,73.857),"chennai":(13.083,80.271)}
+CITY_NAMES = {
+    "bengaluru": "Bengaluru",
+    "mumbai": "Mumbai",
+    "delhi": "Delhi",
+    "hyderabad": "Hyderabad",
+    "pune": "Pune",
+    "chennai": "Chennai",
+}
+
+
+def available_cities(db):
+    found = {
+        city_key(doc["city"]): doc["city"].strip()
+        for doc in db.restaurants.find({}, {"city": 1, "_id": 0})
+        if doc.get("city")
+    }
+    ordered = [CITY_NAMES[k] for k in CITY_NAMES if k in found]
+    for key, label in sorted(found.items()):
+        if key not in CITY_NAMES:
+            ordered.append(label)
+    return ordered or list(CITY_NAMES.values())
+
+
+def nearest_city(latitude, longitude):
+    best_key = None
+    best_km = float("inf")
+    for key, label in CITY_NAMES.items():
+        lat, lon = CENTRES[key]
+        km = 111.2 * math.hypot(latitude - lat, (longitude - lon) * math.cos(math.radians((lat + latitude) / 2)))
+        if km < best_km:
+            best_km = km
+            best_key = key
+    return CITY_NAMES[best_key], best_km
 
 
 def catalogue(db, profile, session):

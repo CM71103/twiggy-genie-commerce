@@ -19,7 +19,7 @@ from fastapi.responses import FileResponse, StreamingResponse, JSONResponse, Red
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 from google.auth import exceptions as google_errors
 from google.auth.transport.requests import Request as GoogleRequest
 from google.oauth2 import id_token
@@ -82,7 +82,7 @@ async def browser_protections(request, call_next):
     headers["X-Content-Type-Options"] = "nosniff"
     headers["X-Frame-Options"] = "DENY"
     headers["Referrer-Policy"] = "no-referrer"
-    headers["Permissions-Policy"] = "camera=(), geolocation=(), microphone=(self)"
+    headers["Permissions-Policy"] = "camera=(), geolocation=(self), microphone=(self)"
     if request.url.path.startswith(("/api/", "/mcp")):
         headers["Cache-Control"] = "no-store"
     if request.url.path not in {"/docs", "/redoc", "/docs/oauth2-redirect"}:
@@ -119,6 +119,23 @@ class Signup(Login):
 class GuestAddition(BaseModel):
     dish_id: str = Field(min_length=1, max_length=200)
     quantity: int = Field(default=1, strict=True, ge=1, le=10)
+
+
+class LocationUpdate(BaseModel):
+    city: str | None = Field(default=None, min_length=1, max_length=120)
+    address: str | None = Field(default=None, max_length=400)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+    @model_validator(mode="after")
+    def check_location_fields(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Provide both latitude and longitude together")
+        if self.city is None and self.address is None and self.latitude is None:
+            raise ValueError("Provide a city, address, or coordinates")
+        if self.city is not None and not self.city.strip():
+            raise ValueError("City cannot be blank")
+        return self
 
 
 def fingerprint(token):
@@ -313,6 +330,57 @@ def read_profile(uid):
 @app.get("/api/profile")
 def profile(uid=Depends(user)):
     return read_profile(uid)
+
+
+@app.get("/api/cities")
+def cities():
+    return {"cities": commerce.available_cities(db)}
+
+
+@app.patch("/api/profile")
+def update_profile_location(
+    data: LocationUpdate, response: Response, uid=Depends(user), auth: HTTPAuthorizationCredentials = Depends(bearer)
+):
+    current = dict(read_profile(uid))
+    old_city = current["city"]
+    snapped_to_centre = False
+    if data.latitude is not None and data.longitude is not None:
+        detected, distance_km = commerce.nearest_city(data.latitude, data.longitude)
+        new_city = data.city.strip() if data.city is not None else detected
+        if distance_km <= 60 and commerce.city_key(new_city) == commerce.city_key(detected):
+            current["latitude"] = data.latitude
+            current["longitude"] = data.longitude
+        else:
+            current.pop("latitude", None)
+            current.pop("longitude", None)
+            snapped_to_centre = data.city is None
+    elif data.city is not None:
+        new_city = data.city.strip()
+        if commerce.city_key(new_city) != commerce.city_key(old_city):
+            current.pop("latitude", None)
+            current.pop("longitude", None)
+    else:
+        new_city = old_city
+
+    canonical = commerce.CITY_NAMES.get(commerce.city_key(new_city))
+    current["city"] = canonical or new_city
+    if data.address is not None:
+        current["address"] = data.address.strip()
+
+    city_changed = commerce.city_key(old_city) != commerce.city_key(current["city"])
+    unset_fields = {"preview": ""}
+    if city_changed:
+        unset_fields.update({"cart": "", "share": ""})
+    db.users.update_one({"_id": uid}, {"$set": {"profile": current}, "$unset": unset_fields})
+    if city_changed:
+        genie.conversations.pop(hashlib.sha256(auth.credentials.encode()).digest(), None)
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "profile": current,
+        "city_changed": city_changed,
+        "cart_cleared": city_changed,
+        "snapped_to_centre": snapped_to_centre,
+    }
 
 
 def execute(uid, name, args):
