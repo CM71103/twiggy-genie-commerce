@@ -43,6 +43,23 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
         events = [json.loads(e) async for e in genie.run(self.session, self.state, message)]
         return {e["type"]: e["data"] for e in events}
 
+    async def test_biriyani_for_two_shows_options_without_editing_cart(self):
+        self.menu = [dish("Veg Dum Biryani", "a", price=180), dish("Paneer Biryani", "b", price=220),
+                     dish("Premium Biryani", "c", price=260), dish("Jeera Rice", "d")]
+        result = await self.send("order biriyani for 2")
+        self.assertIn("Which biryani", result["reply"])
+        self.assertEqual([(d["dish_id"], d["quantity"]) for d in result["options"]], [("a", 2), ("b", 2)])
+        self.assertFalse(self.cart["items"])
+        self.assertNotIn("checkout", result)
+        self.assertEqual(self.calls[1][1], {"query": "biryani", "max_price": 250})
+
+    async def test_biryani_for_two_explains_no_eligible_match(self):
+        self.menu = [dish("Veg Dum Biryani", "a", price=260), dish("Jeera Rice", "b")]
+        result = await self.send("order biryani for 2")
+        self.assertIn("2 portions of biryani", result["reply"])
+        self.assertNotIn("options", result)
+        self.assertFalse(self.cart["items"])
+
     async def test_unavailable_cuisine_suggests_eligible_cuisines_without_editing_cart(self):
         search = AsyncMock(side_effect=[
             (self.cart, False), ({"restaurants": []}, False),

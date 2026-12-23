@@ -40,6 +40,9 @@ Never silently relax an allergen, diet, budget or ETA. Use the full-cart budget 
 Use search filters for constraints: spice is 0 to 5, with 4 and 5 spicy. Leave query empty unless
 the user names a dish, restaurant or cuisine. Query matches literal catalogue text.
 For a quantity change, read the cart if needed and set the requested quantity on its existing dish ID.
+Normalize common dish spellings before searching, such as biriyani or biriani to biryani.
+A dish family like biryani can have multiple variants. Show eligible matches for the requested quantity
+and ask which variant the customer wants before editing their cart.
 If a search is empty, vary the name query while keeping the user's constraints. Avoid repeating a failed call.
 When the user authorizes a fallback to any eligible dish and the named choice is unavailable,
 search again without query or cuisine unless the user explicitly requires a cuisine for the fallback.
@@ -271,14 +274,16 @@ def rank_meals(choices, light):
 def quantified_dish(message):
     """Recognize plain dish requests with a quantity, leaving complex requests to the model."""
     count = r"(?:[1-9][0-9]?|one|two|three|four|five|ten)"
-    dish = r"([a-z]+(?: [a-z]+){1,5})"
+    dish = r"([a-z]+(?: [a-z]+){0,5})"
     text = " ".join(message.casefold().split()).rstrip(".!")
     text = re.sub(r" for (?:the |my |our )?(?:office|team|family|party)$", "", text)
     match = (re.fullmatch(rf"(?:order |add |get me )?{dish} for {count}", text)
              or re.fullmatch(rf"(?:order|add|get me) {count} {dish}", text))
     if not match:
         return None
-    name = re.sub(r"biryanis$", "biryani", match[1])
+    name = re.sub(r"\b(?:biryanis?|biriyanis?|birianis?)\b", "biryani", match[1])
+    if " " not in name and name != "biryani":
+        return None
     if re.search(r"\b(no|without|avoid|show|find|options|any|or|and|not|skip|cancel|remove|instead)\b", name):
         return None
     return name
@@ -575,7 +580,10 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     # Leave richer histories to the model so earlier preferences are respected.
     previous = [m["content"] for m in conversation.history if m["role"] == "user"][:-1]
     meal = meal_request(turn["message"])
-    simple = not cart["items"] and all(map(budget_only, previous))
+    simple = not cart["items"] and all(
+        budget_only(message) or (name == "biryani" and quantified_dish(message) == name)
+        for message in previous
+    )
     if simple and not meal and not name and turn["language"] != "hinglish":
         text = " ".join(turn["message"].casefold().split()).strip(" .!")
         if re.fullmatch(r"(?:make it|make that|change it to) (?:\d+|one|two|three|four|five|ten)", text):
@@ -621,18 +629,31 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
                 show_choices(emit, conversation, reply, ranked[:4])
                 return {"route": "done"}
     if (name or meal) and simple:
-        criteria = meal[0] if meal else {}
+        criteria = meal[0] if meal else {"query": name} if name == "biryani" else {}
         filters = constrain_search(criteria, conversation, cart, turn["default_budget"])
         # Bulk quotes may exceed the budget, but may never relax diet, allergy or ETA filters.
         bulk = bool(name and conversation.quantity > 2)
         unit_cap = filters["max_price"]
-        if bulk:
+        if bulk and name != "biryani":
             filters.pop("max_price")
         emit(event("tool", "search_restaurants"))
         data, failed = await invoke(session, "search_restaurants", filters)
         if not failed:
             choices = offered_dishes(data, filters, cart, conversation.quantity)
             affordable = [d for d in choices if d["price"] <= unit_cap]
+            if name == "biryani":
+                ranked = sorted(
+                    (dish for dish in affordable if re.search(r"\bbiryani\b", dish["name"], re.I)),
+                    key=lambda dish: (-dish["rating"], dish["eta"], dish["price"], dish["dish_id"]),
+                )
+                reply = (
+                    f"Which biryani would you like for {conversation.quantity}?"
+                    if ranked else
+                    f"I couldn’t find {conversation.quantity} portions of biryani that fit your budget and preferences "
+                    "in your delivery area. Would you like to try a different dish?"
+                )
+                show_choices(emit, conversation, reply, ranked[:4])
+                return {"route": "done"}
             exact = rank_meals(affordable, meal[1]) if meal else rank_matches(affordable, name)
             if exact:
                 offer_cards(conversation, exact[:1])
