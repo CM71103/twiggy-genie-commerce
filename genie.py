@@ -47,7 +47,9 @@ only when they want actual dish or restaurant options.
 Always look up the catalogue before claiming a specific dish or cuisine is unavailable.
 For a request to order a meal with a clear set of preferences, you may select one eligible dish
 and prepare a preview. If the user asks to see options, leave the cart unchanged.
-When browsing for multiple portions, use the total budget divided by the quantity as max_price.
+For a named dish or dish family, first call search_restaurants with only its normalized name
+in query, even when the name is also a cuisine. Never include portion counts in query.
+The server applies the remaining budget per portion. Omit max_price unless the user gives a unit price.
 Give a specific, factual reason when no dishes match and ask which preference they would change.
 For a quantity change, read the cart if needed and set the requested quantity on its existing dish ID.
 Normalize common dish spellings before searching, such as biriyani or biriani to biryani.
@@ -533,6 +535,7 @@ class AgentTurn(TypedDict, total=False):
     meal_suggestion: bool
     cart: dict
     default_budget: int
+    city: str
     steps: int
     answer: dict
     route: Literal["model", "tools", "done"]
@@ -804,6 +807,53 @@ async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
     return {"route": "done"}
 
 
+async def portion_options(turn, session, conversation, args, emit):
+    """Resolve a model's named search once, before it can retry with unrelated dishes."""
+    quantity = conversation.quantity
+    name = (args.get("query") or args.get("cuisine")).strip().casefold()
+    name = re.sub(r"\b(?:biryanis?|biriyanis?|birianis?)\b", "biryani", name)
+    filters = {k: v for k, v in args.items() if k not in {"query", "cuisine", "max_price"}}
+    if args.get("query") and args.get("cuisine") and args["cuisine"].casefold() != name:
+        filters["cuisine"] = args["cuisine"]
+    # Read prices for diagnosis only. Every selectable card retains the original cap.
+    emit(event("tool", "search_restaurants"))
+    data, failed = await invoke(session, "search_restaurants", filters)
+    if failed:
+        show_choices(emit, conversation, "I couldn’t check the menu right now. Please try again.", [])
+        return
+    capped = dict(filters, max_price=args["max_price"])
+    dishes = offered_dishes(data, capped, turn["cart"], quantity)
+    def matches(dish):
+        if name in DISH_TERMS:
+            return name in dish["name"].casefold()
+        return any(name in dish[key].casefold() for key in ("name", "restaurant", "cuisine"))
+
+    eligible = [d for d in dishes if d["price"] <= capped["max_price"]]
+    matches_by_name = [d for d in dishes if matches(d)]
+    options = [d for d in eligible if matches(d)]
+    if options:
+        # Show distinct recipes before repeating size variants of the same dish.
+        distinct = {}
+        for dish in sorted(options, key=lambda d: (name not in d["name"].casefold(), d["price"], -d["rating"])):
+            distinct.setdefault(dish["name"].casefold().split(" (")[0], dish)
+        options = list(distinct.values())[:4]
+        reply = localize(turn["language"], f"Which option would you like? Prices are for {quantity} portions.",
+                         f"Kaunsa option chahiye? Prices {quantity} portions ke liye hain.")
+    else:
+        area = " in " + turn["city"] if turn.get("city") else " in your area"
+        if matches_by_name:
+            cost = min(d["price"] for d in matches_by_name) * quantity
+            reply = f"{quantity} portions of {name} start at ₹{cost:g}, above your ₹{capped['max_price'] * quantity:g} limit."
+        else:
+            reply = f"I couldn’t find {name} at open restaurants{area} that fit your preferences."
+        options = related_dishes(eligible, name)
+        if options:
+            reply += f" Would you like one of these alternatives for {quantity}?"
+        else:
+            reply += " What other dish would you like?"
+    show_choices(emit, conversation, reply, options)
+
+
 async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
     emit = get_stream_writer()
     conversation = runtime.context.conversation
@@ -863,6 +913,10 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
         args = {key: value for key, value in call["input"].items() if key != "approved_total" and value is not None}
         if name == "search_restaurants":
             args = constrain_search(args, conversation, cart, turn["default_budget"])
+            if (conversation.quantity > 1 and not cart["items"] and not searched
+                    and (args.get("query") or args.get("cuisine"))):
+                await portion_options(turn, session, conversation, args, emit)
+                return {"route": "done"}
         if name == "add_to_cart" and conversation.budget is not None:
             args["budget"] = min(conversation.budget, args.get("budget", conversation.budget))
         if name == "add_to_cart":
@@ -937,11 +991,11 @@ for node in ("prepare", "model", "tools"):
 ordering_graph = graph.compile()
 
 
-async def run(session, state, message, language="auto", usual=None, default_budget=500):
+async def run(session, state, message, language="auto", usual=None, default_budget=500, city=""):
     if language == "auto" and HINGLISH_CUES.search(message):
         language = "hinglish"
     async for item in ordering_graph.astream(
-        {"message": message, "language": language, "usual": usual, "default_budget": default_budget}, {"recursion_limit": 30},
+        {"message": message, "language": language, "usual": usual, "default_budget": default_budget, "city": city}, {"recursion_limit": 30},
         context=TurnContext(session, state), stream_mode="custom",
     ):
         yield item
@@ -964,7 +1018,7 @@ async def chat(turn: Turn, request: Request, auth: HTTPAuthorizationCredentials 
                         if turn.select_dish is not None:
                             flow = select_offer(session, state, turn.select_dish, turn.language, profile["budget"])
                         else:
-                            flow = run(session, state, turn.message, turn.language, usual, profile["budget"])
+                            flow = run(session, state, turn.message, turn.language, usual, profile["budget"], profile["city"])
                         async for item in flow:
                             yield item
                         yield event("tool", "view_cart")

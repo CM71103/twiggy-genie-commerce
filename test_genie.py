@@ -133,6 +133,43 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
             model.assert_not_called()
         self.assertFalse(self.calls)
 
+    async def model_portions(self, query):
+        self.session.list_tools.return_value = SimpleNamespace(tools=[
+            SimpleNamespace(name="search_restaurants", description="Search", inputSchema={"type": "object"})
+        ])
+
+        async def search(messages, tools):
+            yield "answer", {"text": "", "calls": [
+                {"id": "dish", "name": "search_restaurants", "input": {"query": query}}
+            ]}
+
+        with patch.dict("os.environ", {"GENIE_USE_LOCAL_RULES": "0"}), patch.object(genie, "model", search):
+            return await self.send("Order biryani for two")
+
+    async def test_model_portions_stop_at_verified_choices(self):
+        self.menu.append(dish("Paneer Biryani", "p", 228))
+        result = await self.model_portions("biriyani")
+        self.assertEqual([(d["dish_id"], d["quantity"]) for d in result["options"]], [("b", 2), ("p", 2)])
+        self.assertEqual(len(self.calls), 2)
+        self.assertFalse(self.cart["items"])
+        events = [json.loads(e) async for e in genie.select_offer(self.session, self.state, "p", "auto", 500)]
+        self.assertEqual(self.cart["total"], 456)
+        self.assertIn("checkout", [e["type"] for e in events])
+
+    async def test_model_portions_missing_locally(self):
+        self.menu = [dish("Jeera Rice", "r"), dish("Brownie", "b")]
+        result = await self.model_portions("biryani")
+        self.assertIn("in your area", result["reply"])
+        self.assertEqual([d["name"] for d in result["options"]], ["Jeera Rice"])
+        self.assertFalse(self.cart["items"])
+
+    async def test_model_portions_over_budget(self):
+        self.menu = [dish("Veg Dum Biryani", "v", 275), dish("Lemon Rice", "l", 251)]
+        result = await self.model_portions("biryani")
+        self.assertIn("₹550", result["reply"])
+        self.assertNotIn("options", result)
+        self.assertFalse(self.cart["items"])
+
     async def test_biriyani_for_two_shows_options_without_editing_cart(self):
         self.menu = [dish("Veg Dum Biryani", "a", price=180), dish("Paneer Biryani", "b", price=220),
                      dish("Premium Biryani", "c", price=260), dish("Jeera Rice", "d")]
