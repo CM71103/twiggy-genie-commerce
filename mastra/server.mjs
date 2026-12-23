@@ -28,7 +28,7 @@ const lightning = process.env.NVIDIA_API_KEY ? new Agent({
 
 const allowedTools = new Set([
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
-  'preview_order', 'track_order', 'cancel_order', 'list_available_cuisines',
+  'preview_order', 'track_order', 'cancel_order', 'interpret_request',
 ]);
 const minStepInterval = Math.max(0, Number(process.env.MASTRA_MIN_STEP_INTERVAL_MS) || 0);
 let nextStepAt = 0;
@@ -67,6 +67,7 @@ function readPayload(request) {
 async function runModel(agent, messages, clientTools, signal, emit) {
   const output = await agent.stream(messages, {
     clientTools, maxSteps: 1, maxRetries: 0, abortSignal: signal,
+    ...(clientTools.interpret_request ? { toolChoice: 'required' } : {}),
     ...(agent === lightning ? { modelSettings: { maxOutputTokens: 1024, maxRetries: 0 } } : {}),
   });
   let text = '';
@@ -86,6 +87,9 @@ async function runModel(agent, messages, clientTools, signal, emit) {
     }
   }
   signal.throwIfAborted();
+  if (clientTools.interpret_request && (calls.length !== 1 || calls[0].name !== 'interpret_request')) {
+    throw new Error('Missing intent tool call');
+  }
   if (!text.trim() && !calls.length) throw new Error('Empty model response');
   return {text, calls, usage: await output.usage};
 }

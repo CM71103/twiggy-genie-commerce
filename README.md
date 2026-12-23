@@ -1,6 +1,6 @@
 ﻿# Twiggy and Genie
 
-Twiggy serves one catalogue, cart and checkout implementation over REST and MCP using FastAPI and MongoDB. Genie uses LangGraph to orchestrate the conversation and calls a private Mastra service for each streamed Gemini step. Genie uses the same MCP endpoint as external assistants. The configured model interprets typed food requests. Set `NVIDIA_API_KEY` on the model service (or the Render web service) to use NVIDIA Nemotron 3.5 Lightning 30B first. Each NVIDIA model step has a 6.5-second deadline and falls back to Gemini on error or empty output. Keep `GEMINI_API_KEY` configured for fallback. Model-proposed tool calls still go through the same MCP validation and checkout guards. Explicit approvals, cart review and verified dish selection remain server-controlled. Set `GENIE_USE_LOCAL_RULES=1` to restore the old shortcuts for offline development.
+Twiggy serves one catalogue, cart and checkout implementation over REST and MCP using FastAPI and MongoDB. Genie uses LangGraph to orchestrate the conversation and calls a private Mastra service for each streamed Gemini step. Genie uses the same MCP endpoint as external assistants. The configured model interprets typed food requests. Set `NVIDIA_API_KEY` on the model service (or the Render web service) to use NVIDIA Nemotron 3.5 Lightning 30B first. Each NVIDIA model step has a 6.5-second deadline and falls back to Gemini on error or empty output. Keep `GEMINI_API_KEY` configured for fallback. Model-proposed tool calls still go through the same MCP validation and checkout guards. Every free-text request except explicit transaction approvals goes through a structured model call. The backend validates the result and checks live catalogue data before showing options. Verified dish selections and approvals work without another model call. Free-text ordering requires a working model provider.
 
 ## Render and MongoDB Atlas
 
@@ -100,7 +100,7 @@ The official v1 archive contains 120 restaurants, 3,000 dishes and 40 sample int
 
 All 40 original v1 prompts completed with fresh local users and three workers. **37/40 passed (92.5%)** with zero observed cart or checkout constraint violations and no placement attempts. Mean time per case fell from 29.49 to 2.735 seconds, including verification reads. The run averaged 2.125 traced calls. Estimated model cost was $0.009739 at the rates below. Actual billing is unknown.
 
-This run used the earlier local-shortcut routing. Only one case recorded model usage. The results and latency below describe that version. The current Gemini-first routing has not been scored against all 40 intents.
+This run used the earlier local-shortcut routing. Only one case recorded model usage. The results and latency below describe that version. The current structured model routing has not been scored against all 40 intents.
 
 Cases 5, 15 and 29 still require customer decisions because Pune and Delhi lack the requested biryanis. In separate follow-ups, selecting a related dish reached checkout in both cities. For case 5, choosing ten ₹228 paneer portions left the cart empty until the customer approved the ₹2,280 total above their ₹400 budget. The next yes triggered a second checkout prompt. No purchase was made. These follow-ups are excluded from the 37/40 score.
 
