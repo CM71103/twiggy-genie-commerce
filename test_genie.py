@@ -74,6 +74,27 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.cart["items"])
         self.assertNotIn("checkout", result)
 
+    async def test_dinner_shortcut_searches_without_invented_filters(self):
+        self.state.budget = 200
+        self.state.avoided.add("peanut")
+        self.menu = [dish("Paneer Tikka", "p", price=180), dish("Premium Combo", "x", price=250)]
+        self.session.list_tools.return_value = SimpleNamespace(tools=[
+            SimpleNamespace(name="search_restaurants", description="Search", inputSchema={"type": "object"}),
+            SimpleNamespace(name="add_to_cart", description="Edit", inputSchema={"type": "object"}),
+        ])
+
+        async def fake_model(messages, tools):
+            self.assertEqual([tool["name"] for tool in tools], ["search_restaurants"])
+            yield "answer", {"text": "", "calls": [{
+                "id": "search", "name": "search_restaurants", "input": {"query": "dinner", "max_price": 10}
+            }]}
+
+        with patch.dict("os.environ", {"GENIE_USE_LOCAL_RULES": "0"}), patch.object(genie, "model", fake_model):
+            result = await self.send("Suggest something for dinner within my budget.")
+        self.assertEqual(self.calls, [("view_cart", {}), ("search_restaurants", {"max_price": 200, "allergens": ["peanut"]})])
+        self.assertEqual([d["dish_id"] for d in result["options"]], ["p"])
+        self.assertFalse(self.cart["items"])
+
     async def test_checkout_approval_bypasses_gemini(self):
         self.state.pending = {"id": "preview", "high": True}
         with patch.dict("os.environ", {"GENIE_USE_LOCAL_RULES": "0"}), patch.object(genie, "model") as model:

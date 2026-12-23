@@ -525,6 +525,7 @@ class AgentTurn(TypedDict, total=False):
     choices: list[dict]
     searched: bool
     named_miss: bool
+    meal_suggestion: bool
     cart: dict
     default_budget: int
     steps: int
@@ -591,10 +592,20 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
         local_result = await local_catalogue_turn(turn, conversation, session, cart, emit)
         if local_result:
             return local_result
+    meal_suggestion = bool(re.fullmatch(
+        r"suggest something for (?:breakfast|lunch|dinner|a snack) within my budget\.?",
+        " ".join(turn["message"].casefold().split()),
+    ))
+    if meal_suggestion:
+        instructions += (
+            "\nThis is the meal suggestion shortcut. Call search_restaurants once to browse within the "
+            "customer's existing constraints. Meal times are not dish names or cuisines. Do not edit the cart."
+        )
     catalog = (await session.list_tools()).tools
     tools = [
         {"name": tool.name, "description": tool.description or tool.name, "schema": tool.inputSchema}
         for tool in catalog if tool.name != "place_order"
+        and (not meal_suggestion or tool.name == "search_restaurants")
     ]
     current_context = {"role": "assistant", "content": "Current commerce state: " + json.dumps({
         "cart": cart,
@@ -604,7 +615,7 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     })}
     return {
         "route": "model", "tools": tools, "choices": [], "steps": 0, "searched": False,
-        "named_miss": False, "cart": cart,
+        "named_miss": False, "meal_suggestion": meal_suggestion, "cart": cart,
         "messages": [{"role": "system", "content": instructions}, *context,
                      *list(conversation.history)[:-1], current_context, conversation.history[-1]],
     }
@@ -736,7 +747,7 @@ async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
             emit(event(kind, payload))
     if answer is None:
         raise RuntimeError("Mastra returned no completed step")
-    if answer["calls"]:
+    if answer["calls"] or turn.get("meal_suggestion"):
         return {"route": "tools", "answer": answer, "steps": turn["steps"] + 1}
 
     reply = answer["text"] or "Could you clarify your order?"
@@ -771,6 +782,23 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
     session = runtime.context.session
     answer = turn["answer"]
     calls = answer["calls"]
+    if turn.get("meal_suggestion"):
+        # The UI shortcut asks for a broad search. Keep the saved and conversation filters.
+        # The model may use "dinner" as a literal query or infer a cuisine the customer never picked.
+        args = constrain_search({}, conversation, turn["cart"], turn["default_budget"])
+        emit(event("tool", "search_restaurants"))
+        data, failed = await invoke(session, "search_restaurants", args)
+        choices = [] if failed else offered_dishes(data, args, turn["cart"], conversation.quantity)
+        if not re.search(r"\ba snack\b", turn["message"], re.I):
+            choices = rank_meals(choices, False) or choices
+        if failed:
+            reply = "I couldn’t check the menu right now. Please try again."
+        elif not choices:
+            reply = "No dishes fit your remaining budget and preferences in your delivery area. What would you like to change?"
+        else:
+            reply = "Here are some options within your budget. Which dish would you like?"
+        show_choices(emit, conversation, reply, choices[:4])
+        return {"route": "done"}
     allowed = {tool["name"] for tool in turn["tools"]}
     if any(call["name"] not in allowed for call in calls):
         raise ValueError("The requested tool is unavailable")
