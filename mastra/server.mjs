@@ -87,7 +87,7 @@ async function runModel(agent, messages, clientTools, signal, emit) {
     }
   }
   signal.throwIfAborted();
-  if (clientTools.interpret_request && (calls.length !== 1 || calls[0].name !== 'interpret_request')) {
+  if (clientTools.interpret_request && (calls.length !== 1 || calls[0].name !== 'interpret_request' || typeof calls[0].input?.action !== 'string')) {
     throw new Error('Missing intent tool call');
   }
   if (!text.trim() && !calls.length) throw new Error('Empty model response');
@@ -133,7 +133,7 @@ async function serve(request, response) {
     })]));
     if (lightning) {
       try {
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6500)]);
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]);
         const result = await runModel(lightning, messages, clientTools, signal);
         emit('usage', result.usage);
         emit('answer', {text: result.text, calls: result.calls});

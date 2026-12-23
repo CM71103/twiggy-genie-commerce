@@ -323,6 +323,10 @@ def find_usual(uid):
     return commerce.usual_dish(db, uid, read_profile(uid))
 
 
+def find_recent_orders(uid):
+    return commerce.recent_orders(db, uid)
+
+
 @app.get("/api/genie/usual")
 def usual_dish(response: Response, uid=Depends(user)):
     response.headers["Cache-Control"] = "no-store"
@@ -413,6 +417,7 @@ def commerce_action(action: str, args: dict, uid=Depends(user)):
 
 app.include_router(genie.router, dependencies=[Depends(user)])
 app.state.find_usual = find_usual
+app.state.find_recent_orders = find_recent_orders
 app.state.read_profile = read_profile
 mcp_server.install(app, authenticate, execute)
 

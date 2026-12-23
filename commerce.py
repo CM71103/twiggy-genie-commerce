@@ -37,8 +37,19 @@ class Dish(BaseModel):
     rating: float = Field(ge=0, le=5)
 
 
+CITY_ALIASES = {
+    "bangalore": "bengaluru",
+    "new delhi": "delhi",
+    "bombay": "mumbai",
+    "madras": "chennai",
+}
+
+
 def city_key(value):
-    return norm(value).replace("bangalore", "bengaluru")
+    cleaned = " ".join(norm(value).split())
+    if "," in cleaned:
+        cleaned = cleaned.split(",", 1)[0].strip()
+    return CITY_ALIASES.get(cleaned, cleaned)
 
 
 def import_catalogue(db, data, *, only_if_empty=False):
@@ -240,6 +251,21 @@ def shared_cart(db, token_hash, addition=None):
         }
         return {"cart": public_cart, "choices": choices}
     return transaction(db, use_invite)
+
+
+def recent_orders(db, user_id, limit=3):
+    now = int(time.time())
+    rows = db.purchases.find({"uid": user_id}, {"created": 1, "cancelled": 1, "snapshot": 1}).sort("created", -1).limit(limit)
+    orders = []
+    for order in rows:
+        stage = "CANCELLED" if order["cancelled"] else STAGES[min(4, max(0, (now - order["created"]) // 60))]
+        orders.append({
+            "order_id": order["_id"],
+            "status": stage,
+            "total": order["snapshot"]["total"],
+            "items": [{"name": i["name"], "quantity": i["quantity"]} for i in order["snapshot"]["items"]],
+        })
+    return orders
 
 
 def save_cart(db, user_id, cart, session):

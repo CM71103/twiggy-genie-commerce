@@ -277,3 +277,66 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
                    dish("Mutton Biryani", "e")]
         related = genie.related_dishes(choices, "chicken biryani")
         self.assertEqual([d["dish_id"] for d in related], ["d", "b"])
+
+    async def test_tolerates_zero_quantity_and_extra_fields_on_browse(self):
+        self.menu = [dish("Vada Pav", "v", price=120)]
+        async def noisy_model(messages, tools):
+            yield "answer", {"calls": [{"name": "interpret_request", "input": {
+                "action": "browse", "query": "fast food", "quantity": 0, "diet": "vegetarian", "notes": "extra"
+            }}]}
+
+        lookup = AsyncMock(side_effect=[
+            (self.cart, False),
+            ({"restaurants": [{"cuisine": "Street Food", "name": "Snack Hub", "restaurant_id": "r", "dishes": self.menu}]}, False),
+        ])
+        with patch.object(genie, "model", noisy_model), patch.object(genie, "invoke", lookup):
+            events = [json.loads(e) async for e in genie.run(self.session, self.state, "fast food")]
+        payload = {e["type"]: e["data"] for e in events}
+        self.assertEqual(payload["options"][0]["dish_id"], "v")
+        self.assertEqual(lookup.await_args_list[1].args[2]["cuisine"], "Street Food")
+        self.assertEqual(lookup.await_args_list[1].args[2]["diet"], "veg")
+
+    async def test_generic_tasty_or_missing_intent_shows_options(self):
+        self.menu = [dish("Masala Dosa", "d", price=180)]
+        async def empty_clarify(messages, tools):
+            yield "answer", {"calls": [{"name": "interpret_request", "input": {
+                "action": "clarify", "query": "i want something tasty", "quantity": 1
+            }}]}
+
+        with patch.object(genie, "model", empty_clarify):
+            events = [json.loads(e) async for e in genie.run(self.session, self.state, "i want something tasty")]
+        payload = {e["type"]: e["data"] for e in events}
+        self.assertEqual(payload["options"][0]["dish_id"], "d")
+
+        async def no_call(messages, tools):
+            yield "answer", {"text": "Sure", "calls": []}
+
+        with patch.object(genie, "model", no_call):
+            events = [json.loads(e) async for e in genie.run(self.session, self.state, "surprise me")]
+        payload = {e["type"]: e["data"] for e in events}
+        self.assertEqual(payload["options"][0]["dish_id"], "d")
+
+    async def test_stale_eta_and_diet_relax_on_empty_new_search(self):
+        self.state.eta = 20
+        self.state.requested_diet = "jain"
+        self.menu = [dish("Chilli Paneer", "p", price=240)]
+
+        async def empty_then_found(session, name, args):
+            if name != "search_restaurants":
+                return await self.call(session, name, args)
+            self.calls.append((name, args))
+            if args.get("max_eta") == 20 or args.get("diet") == "jain":
+                return {"restaurants": []}, False
+            return {"restaurants": [{"name": "Dragon Hub", "restaurant_id": "r", "dishes": self.menu}]}, False
+
+        with patch.object(genie, "invoke", new=AsyncMock(side_effect=empty_then_found)):
+            result = await self.send("chilli paneer", "order", query="chilli paneer", quantity=1)
+        self.assertIn("checkout", result)
+        self.assertEqual(self.cart["total"], 240)
+
+    def test_city_aliases(self):
+        import commerce
+        self.assertEqual(commerce.city_key("New Delhi, India"), "delhi")
+        self.assertEqual(commerce.city_key("Bangalore"), "bengaluru")
+        self.assertEqual(commerce.city_key("Bombay"), "mumbai")
+        self.assertEqual(commerce.city_key("Madras"), "chennai")
