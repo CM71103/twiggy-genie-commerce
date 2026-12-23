@@ -1,6 +1,6 @@
 ﻿# Twiggy and Genie
 
-Twiggy serves one catalogue, cart and checkout implementation over REST and MCP using FastAPI and MongoDB. Genie uses LangGraph to orchestrate the conversation and calls a private Mastra service for each streamed Gemini step. Genie uses the same MCP endpoint as external assistants. Gemini interprets typed food requests by default. Explicit approvals, cart review and verified dish selection remain server-controlled. Set `GENIE_USE_LOCAL_RULES=1` to restore the old shortcuts for offline development.
+Twiggy serves one catalogue, cart and checkout implementation over REST and MCP using FastAPI and MongoDB. Genie uses LangGraph to orchestrate the conversation and calls a private Mastra service for each streamed Gemini step. Genie uses the same MCP endpoint as external assistants. The configured model interprets typed food requests. Set `NVIDIA_API_KEY` on the model service (or the Render web service) to use NVIDIA Nemotron 3.5 Lightning 30B first. Each NVIDIA model step has a 6.5-second deadline and falls back to Gemini on error or empty output. Keep `GEMINI_API_KEY` configured for fallback. Model-proposed tool calls still go through the same MCP validation and checkout guards. Explicit approvals, cart review and verified dish selection remain server-controlled. Set `GENIE_USE_LOCAL_RULES=1` to restore the old shortcuts for offline development.
 
 ## Render and MongoDB Atlas
 

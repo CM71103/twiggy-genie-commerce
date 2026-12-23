@@ -2,17 +2,29 @@ import { createServer } from 'node:http';
 import { Agent } from '@mastra/core/agent';
 import { createTool } from '@mastra/core/tools';
 import { jsonSchema } from 'ai';
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 
 if (process.env.GEMINI_API_KEY && !process.env.GOOGLE_GENERATIVE_AI_API_KEY) {
   process.env.GOOGLE_GENERATIVE_AI_API_KEY = process.env.GEMINI_API_KEY;
 }
 
-const agent = new Agent({
+const gemini = new Agent({
   id: 'genie',
   name: 'Genie',
   instructions: 'Use the provided tools to help the customer find their next meal.',
   model: process.env.GENIE_MASTRA_MODEL || 'google/gemini-2.5-flash',
 });
+
+const lightning = process.env.NVIDIA_API_KEY ? new Agent({
+  id: 'genie-lightning',
+  name: 'Genie',
+  instructions: 'Use the provided tools to help the customer find their next meal.',
+  model: createOpenAICompatible({
+    name: 'nvidia',
+    baseURL: 'https://integrate.api.nvidia.com/v1',
+    apiKey: process.env.NVIDIA_API_KEY,
+  }).chatModel('nvidia/nemotron-3.5-lightning-30b-a3b'),
+}) : null;
 
 const allowedTools = new Set([
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
@@ -52,6 +64,32 @@ function readPayload(request) {
   });
 }
 
+async function runModel(agent, messages, clientTools, signal, emit) {
+  const output = await agent.stream(messages, {
+    clientTools, maxSteps: 1, maxRetries: 0, abortSignal: signal,
+    ...(agent === lightning ? { modelSettings: { maxOutputTokens: 1024, maxRetries: 0 } } : {}),
+  });
+  let text = '';
+  const calls = [];
+  for await (const chunk of output.fullStream) {
+    const payload = chunk.payload;
+    if (chunk.type === 'text-delta') {
+      text += payload.text;
+      emit?.('delta', payload.text);
+    } else if (chunk.type === 'tool-call') {
+      calls.push({
+        id: payload.toolCallId, name: payload.toolName, input: payload.args ?? {},
+        providerOptions: payload.providerMetadata,
+      });
+    } else if (chunk.type === 'error') {
+      throw payload.error;
+    }
+  }
+  signal.throwIfAborted();
+  if (!text.trim() && !calls.length) throw new Error('Empty model response');
+  return {text, calls, usage: await output.usage};
+}
+
 async function serve(request, response) {
   if (request.method === 'GET' && request.url === '/health') {
     response.writeHead(204).end();
@@ -89,27 +127,23 @@ async function serve(request, response) {
       description: tool.description,
       inputSchema: jsonSchema(tool.schema),
     })]));
-    await paceModelStep();
-    if (controller.signal.aborted) return;
-    const output = await agent.stream(messages, { clientTools, maxSteps: 1, abortSignal: controller.signal });
-    let text = '';
-    const calls = [];
-    for await (const chunk of output.fullStream) {
-      const payload = chunk.payload;
-      if (chunk.type === 'text-delta') {
-        text += payload.text;
-        emit('delta', payload.text);
-      } else if (chunk.type === 'tool-call') {
-        calls.push({
-          id: payload.toolCallId, name: payload.toolName, input: payload.args ?? {},
-          providerOptions: payload.providerMetadata,
-        });
-      } else if (chunk.type === 'error') {
-        throw payload.error;
+    if (lightning) {
+      try {
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(6500)]);
+        const result = await runModel(lightning, messages, clientTools, signal);
+        emit('usage', result.usage);
+        emit('answer', {text: result.text, calls: result.calls});
+        return;
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        console.warn('NVIDIA model step failed; trying Gemini', error?.name, error?.statusCode);
       }
     }
-    emit('usage', await output.usage);
-    emit('answer', { text, calls });
+    await paceModelStep();
+    if (controller.signal.aborted) return;
+    const result = await runModel(gemini, messages, clientTools, controller.signal, emit);
+    emit('usage', result.usage);
+    emit('answer', {text: result.text, calls: result.calls});
   } catch (error) {
     console.error('Mastra model step failed', error?.name, error?.statusCode);
     emit('error', { status: error?.statusCode });

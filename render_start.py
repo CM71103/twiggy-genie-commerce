@@ -37,6 +37,8 @@ def run():
         "PATH", "SystemRoot", "SYSTEMROOT", "GENIE_MASTRA_MODEL", "MASTRA_MIN_STEP_INTERVAL_MS"
     }}
     env.update(MASTRA_HOST="127.0.0.1", MASTRA_PORT=str(private_port), GEMINI_API_KEY=os.environ.pop("GEMINI_API_KEY"))
+    if os.environ.get("NVIDIA_API_KEY"):
+        env["NVIDIA_API_KEY"] = os.environ.pop("NVIDIA_API_KEY")
     agent = subprocess.Popen(["node", "mastra/server.mjs"], env=env)
     try:
         uvicorn.run("main:app", host=os.getenv("TWIGGY_BIND_ADDRESS", "0.0.0.0"), port=port)
