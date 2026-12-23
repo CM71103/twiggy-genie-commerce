@@ -28,7 +28,7 @@ const lightning = process.env.NVIDIA_API_KEY ? new Agent({
 
 const allowedTools = new Set([
   'search_restaurants', 'get_menu', 'add_to_cart', 'view_cart',
-  'preview_order', 'track_order', 'cancel_order',
+  'preview_order', 'track_order', 'cancel_order', 'list_available_cuisines',
 ]);
 const minStepInterval = Math.max(0, Number(process.env.MASTRA_MIN_STEP_INTERVAL_MS) || 0);
 let nextStepAt = 0;

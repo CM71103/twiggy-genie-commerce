@@ -41,6 +41,9 @@ Use structured search filters. For browsing, words like spicy, vegetarian, quick
 not dish names. For "show me spicy vegetarian options", call search_restaurants with diet="veg"
 and min_spice=4 and omit query. For cuisine, use the cuisine field. Use query only for a named dish
 or restaurant because it matches catalogue text literally. Spice runs from 0 to 5, with 4 and 5 spicy.
+For questions about which cuisines, food categories or types of food are available, call
+list_available_cuisines. This includes indirect questions in any language. Use search_restaurants
+only when they want actual dish or restaurant options.
 Always look up the catalogue before claiming a specific dish or cuisine is unavailable.
 For a request to order a meal with a clear set of preferences, you may select one eligible dish
 and prepare a preview. If the user asks to see options, leave the cart unchanged.
@@ -524,6 +527,8 @@ class AgentTurn(TypedDict, total=False):
     tools: list[dict]
     choices: list[dict]
     searched: bool
+    empty_search: dict | None
+    search_failed: bool
     named_miss: bool
     meal_suggestion: bool
     cart: dict
@@ -607,6 +612,12 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
         for tool in catalog if tool.name != "place_order"
         and (not meal_suggestion or tool.name == "search_restaurants")
     ]
+    if not meal_suggestion:
+        tools.append({
+            "name": "list_available_cuisines",
+            "description": "List which cuisines or types of food the user can browse. Use for general questions about what cuisines are available, without a named dish or cuisine filter. Does not edit the cart.",
+            "schema": {"type": "object", "properties": {}, "additionalProperties": False},
+        })
     current_context = {"role": "assistant", "content": "Current commerce state: " + json.dumps({
         "cart": cart,
         "remaining_budget": max(0, min(turn["default_budget"], conversation.budget
@@ -616,6 +627,7 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     return {
         "route": "model", "tools": tools, "choices": [], "steps": 0, "searched": False,
         "named_miss": False, "meal_suggestion": meal_suggestion, "cart": cart,
+        "empty_search": None, "search_failed": False,
         "messages": [{"role": "system", "content": instructions}, *context,
                      *list(conversation.history)[:-1], current_context, conversation.history[-1]],
     }
@@ -765,10 +777,26 @@ async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
             )
     elif not isinstance(reply, str) or STRUCTURED_REPLY.search(reply):
         reply = "I couldn’t verify a matching dish. Would you like to try a different dish or cuisine?"
-    elif turn["searched"] and not turn["choices"]:
-        reply = (reply if reply.endswith("?") and re.search(r"couldn.t find|no matching|no eligible|unavailable|nahi",
-                                                            reply, re.I)
-                 else "I couldn’t find dishes matching the current filters. Which preference would you like to change?")
+    elif turn["searched"]:
+        if turn.get("search_failed"):
+            reply = "I couldn’t check the menu right now. Please try again."
+        else:
+            session = runtime.context.session
+            filters = turn.get("empty_search") or {}
+            if filters.get("query") or filters.get("cuisine"):
+                # Show which other cuisines are eligible while keeping all customer constraints.
+                other_filters = {key: value for key, value in filters.items() if key not in {"query", "cuisine"}}
+                emit(event("tool", "search_restaurants"))
+                data, failed = await invoke(session, "search_restaurants", other_filters)
+                choices = [] if failed else offered_dishes(data, other_filters, turn["cart"], conversation.quantity)
+                cuisines = sorted({dish["cuisine"] for dish in choices if dish["cuisine"]})
+                if cuisines:
+                    reply = ("That search didn’t find a match. These cuisines have options within your filters: "
+                             + ", ".join(cuisines) + ". Which would you like to browse?")
+                else:
+                    reply = "I couldn’t find dishes matching that search. Which preference would you like to change?"
+            else:
+                reply = "I couldn’t find dishes matching the current filters. Which preference would you like to change?"
     conversation.history.append({"role": "assistant", "content": reply})
     emit(event("reply", reply))
     if options:
@@ -803,6 +831,21 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
     if any(call["name"] not in allowed for call in calls):
         raise ValueError("The requested tool is unavailable")
 
+    if any(call["name"] == "list_available_cuisines" for call in calls):
+        args = constrain_search({}, conversation, turn["cart"], turn["default_budget"])
+        emit(event("tool", "search_restaurants"))
+        data, failed = await invoke(session, "search_restaurants", args)
+        eligible = [] if failed else offered_dishes(data, args, turn["cart"], conversation.quantity)
+        cuisines = sorted({dish["cuisine"] for dish in eligible if dish["cuisine"]})
+        if failed:
+            reply = "I couldn’t check the menu right now. Please try again."
+        elif cuisines:
+            reply = "You can browse " + ", ".join(cuisines) + ". Which cuisine would you like to see?"
+        else:
+            reply = "There are no available dishes within your current budget and preferences. Which filter would you like to change?"
+        show_choices(emit, conversation, reply, [])
+        return {"route": "done"}
+
     content = [{"type": "text", "text": answer["text"]}] if answer["text"] else []
     content.extend({
         "type": "tool-call", "toolCallId": call["id"], "toolName": call["name"], "input": call["input"],
@@ -812,6 +855,8 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
     choices = turn["choices"]
     searched = turn["searched"]
     named_miss = turn["named_miss"]
+    empty_search = turn.get("empty_search")
+    search_failed = turn.get("search_failed", False)
     cart = turn["cart"]
     for call in calls:
         name = call["name"]
@@ -850,9 +895,11 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
             cart = data
         if name in {"search_restaurants", "get_menu"}:
             searched = True
+            search_failed = failed
         if name == "search_restaurants" and not failed:
             named_miss = named_miss or bool(args.get("query") and not data.get("restaurants"))
             choices = offered_dishes(data, args, cart, conversation.quantity)
+            empty_search = args if not choices else None
             candidates = [{"id": dish["dish_id"], "name": dish["name"]} for dish in choices[:30]]
             conversation.history.append({"role": "assistant", "content": "Previous menu results: " + json.dumps(candidates)})
         if name == "get_menu" and not failed:
@@ -871,6 +918,7 @@ async def call_tools(turn: AgentTurn, runtime: Runtime[TurnContext]):
         return {"route": "done"}
     return {
         "route": "model", "choices": choices, "searched": searched, "named_miss": named_miss, "cart": cart,
+        "empty_search": empty_search, "search_failed": search_failed,
         "messages": [*turn["messages"], {"role": "assistant", "content": content}, {"role": "tool", "content": results}],
     }
 

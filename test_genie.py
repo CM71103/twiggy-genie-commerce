@@ -74,6 +74,37 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.cart["items"])
         self.assertNotIn("checkout", result)
 
+    async def test_cuisine_discovery_lists_verified_categories_without_mutation(self):
+        self.state.budget = 300
+        self.state.avoided.add("peanut")
+        self.session.list_tools.return_value = SimpleNamespace(tools=[
+            SimpleNamespace(name="add_to_cart", description="Edit", inputSchema={"type": "object"})
+        ])
+
+        async def fake_model(messages, tools):
+            self.assertIn("list_available_cuisines", {tool["name"] for tool in tools})
+            yield "answer", {"text": "", "calls": [
+                {"id": "list", "name": "list_available_cuisines", "input": {}},
+                {"id": "edit", "name": "add_to_cart", "input": {"dish_id": "a"}},
+            ]}
+
+        lookup = AsyncMock(side_effect=[
+            (self.cart, False),
+            ({"restaurants": [
+                {"cuisine": "Chinese", "name": "Example", "restaurant_id": "r", "dishes": [dish("Paneer", "a")]},
+                {"cuisine": "Italian", "name": "Empty", "restaurant_id": "z", "dishes": []},
+            ]}, False),
+        ])
+        with patch.dict("os.environ", {"GENIE_USE_LOCAL_RULES": "0"}), \
+                patch.object(genie, "model", fake_model), patch.object(genie, "invoke", lookup):
+            result = await self.send("What all Cuisines are present")
+        self.assertIn("Chinese", result["reply"])
+        self.assertNotIn("Italian", result["reply"])
+        self.assertEqual([c.args[1:] for c in lookup.await_args_list], [
+            ("view_cart", {}), ("search_restaurants", {"max_price": 300, "allergens": ["peanut"]}),
+        ])
+        self.assertNotIn("checkout", result)
+
     async def test_dinner_shortcut_searches_without_invented_filters(self):
         self.state.budget = 200
         self.state.avoided.add("peanut")
