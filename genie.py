@@ -37,8 +37,15 @@ spice level or other preference alone does not authorize a cart edit. Edit the c
 the customer asks for a specific dish or explicitly delegates the choice (e.g. "pick for me").
 If the customer delegates, choose one eligible dish. Keep intentional quantity edits and swaps working.
 Never silently relax an allergen, diet, budget or ETA. Use the full-cart budget on edits.
-Use search filters for constraints: spice is 0 to 5, with 4 and 5 spicy. Leave query empty unless
-the user names a dish, restaurant or cuisine. Query matches literal catalogue text.
+Use structured search filters. For browsing, words like spicy, vegetarian, quick and cheap are filters,
+not dish names. For "show me spicy vegetarian options", call search_restaurants with diet="veg"
+and min_spice=4 and omit query. For cuisine, use the cuisine field. Use query only for a named dish
+or restaurant because it matches catalogue text literally. Spice runs from 0 to 5, with 4 and 5 spicy.
+Always look up the catalogue before claiming a specific dish or cuisine is unavailable.
+For a request to order a meal with a clear set of preferences, you may select one eligible dish
+and prepare a preview. If the user asks to see options, leave the cart unchanged.
+When browsing for multiple portions, use the total budget divided by the quantity as max_price.
+Give a specific, factual reason when no dishes match and ask which preference they would change.
 For a quantity change, read the cart if needed and set the requested quantity on its existing dish ID.
 Normalize common dish spellings before searching, such as biriyani or biriani to biryani.
 A dish family like biryani can have multiple variants. Show eligible matches for the requested quantity
@@ -437,6 +444,11 @@ async def select_offer(session, state, dish_id, language, default_budget, *, rec
         yield item
 
 
+def use_local_rules():
+    """The previous catalogue shortcuts are opt-in for offline development."""
+    return os.getenv("GENIE_USE_LOCAL_RULES") == "1"
+
+
 async def handle_confirmation(session, state, message, language):
     previous, state.pending = state.pending, None
     normalized_message = " ".join(message.split())
@@ -449,7 +461,7 @@ async def handle_confirmation(session, state, message, language):
             for item in checkout_preview(state, preview, language):
                 yield item
         return
-    if budget_only(normalized_message):
+    if use_local_rules() and budget_only(normalized_message):
         reply = localize(
             language, "What are you in the mood for? Tell me a cuisine or a dish you like, and I’ll show you options within your budget.",
             "Aaj kya khane ka mann hai? Koi dish ya cuisine batao, main budget mein options dikhaunga.",
@@ -539,7 +551,7 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     if handled:
         return {"route": "done"}
 
-    if USUAL_QUESTION.fullmatch(turn["message"].strip()):
+    if use_local_rules() and USUAL_QUESTION.fullmatch(turn["message"].strip()):
         dish = turn["usual"]
         if dish:
             reply = localize(
@@ -575,6 +587,30 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     if failed:
         emit(event("reply", "I couldn’t check your cart. Please try again."))
         return {"route": "done"}
+    if use_local_rules():
+        local_result = await local_catalogue_turn(turn, conversation, session, cart, emit)
+        if local_result:
+            return local_result
+    catalog = (await session.list_tools()).tools
+    tools = [
+        {"name": tool.name, "description": tool.description or tool.name, "schema": tool.inputSchema}
+        for tool in catalog if tool.name != "place_order"
+    ]
+    current_context = {"role": "assistant", "content": "Current commerce state: " + json.dumps({
+        "cart": cart,
+        "remaining_budget": max(0, min(turn["default_budget"], conversation.budget
+                                       if conversation.budget is not None else turn["default_budget"]) - cart["total"]),
+        "requested_quantity": conversation.quantity,
+    })}
+    return {
+        "route": "model", "tools": tools, "choices": [], "steps": 0, "searched": False,
+        "named_miss": False, "cart": cart,
+        "messages": [{"role": "system", "content": instructions}, *context,
+                     *list(conversation.history)[:-1], current_context, conversation.history[-1]],
+    }
+
+
+async def local_catalogue_turn(turn, conversation, session, cart, emit):
     name = quantified_dish(turn["message"])
     # A budget-only clarification carries no extra preferences beyond the stored cap.
     # Leave richer histories to the model so earlier preferences are respected.
@@ -687,16 +723,6 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
                         f"{name.title()} aapke budget aur preferences mein nahi mili. Koi aur dish try karein?")
                 show_choices(emit, conversation, reply, alternatives)
                 return {"route": "done"}
-    catalog = (await session.list_tools()).tools
-    tools = [
-        {"name": tool.name, "description": tool.description or tool.name, "schema": tool.inputSchema}
-        for tool in catalog if tool.name != "place_order"
-    ]
-    return {
-        "route": "model", "tools": tools, "choices": [], "steps": 0, "searched": False,
-        "named_miss": False, "cart": cart,
-        "messages": [{"role": "system", "content": instructions}, *context, *conversation.history],
-    }
 
 
 async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
@@ -726,8 +752,12 @@ async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
                 turn["language"], "I couldn’t verify the dish you asked for. Choose an alternative to add it and review the order.",
                 "Jo dish maangi thi woh verify nahi hui. Alternative choose karke order review karo.",
             )
-    elif turn["searched"] or not isinstance(reply, str) or STRUCTURED_REPLY.search(reply):
+    elif not isinstance(reply, str) or STRUCTURED_REPLY.search(reply):
         reply = "I couldn’t verify a matching dish. Would you like to try a different dish or cuisine?"
+    elif turn["searched"] and not turn["choices"]:
+        reply = (reply if reply.endswith("?") and re.search(r"couldn.t find|no matching|no eligible|unavailable|nahi",
+                                                            reply, re.I)
+                 else "I couldn’t find dishes matching the current filters. Which preference would you like to change?")
     conversation.history.append({"role": "assistant", "content": reply})
     emit(event("reply", reply))
     if options:

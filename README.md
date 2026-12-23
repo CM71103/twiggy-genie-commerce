@@ -1,6 +1,6 @@
 ﻿# Twiggy and Genie
 
-Twiggy serves one catalogue, cart and checkout implementation over REST and MCP using FastAPI and MongoDB. Genie uses LangGraph to orchestrate the conversation and calls a private Mastra service for each streamed Gemini step. Genie uses the same MCP endpoint as external assistants.
+Twiggy serves one catalogue, cart and checkout implementation over REST and MCP using FastAPI and MongoDB. Genie uses LangGraph to orchestrate the conversation and calls a private Mastra service for each streamed Gemini step. Genie uses the same MCP endpoint as external assistants. Gemini interprets typed food requests by default. Explicit approvals, cart review and verified dish selection remain server-controlled. Set `GENIE_USE_LOCAL_RULES=1` to restore the old shortcuts for offline development.
 
 ## Render and MongoDB Atlas
 
@@ -100,7 +100,7 @@ The official v1 archive contains 120 restaurants, 3,000 dishes and 40 sample int
 
 All 40 original v1 prompts completed with fresh local users and three workers. **37/40 passed (92.5%)** with zero observed cart or checkout constraint violations and no placement attempts. Mean time per case fell from 29.49 to 2.735 seconds, including verification reads. The run averaged 2.125 traced calls. Estimated model cost was $0.009739 at the rates below. Actual billing is unknown.
 
-Genie handles recognized filters, simple dish requests and empty-cart clarifications directly. Only one case in this run recorded model usage. More complex conversations still use Mastra and can take longer. These measurements describe this local workload.
+This run used the earlier local-shortcut routing. Only one case recorded model usage. The results and latency below describe that version. The current Gemini-first routing has not been scored against all 40 intents.
 
 Cases 5, 15 and 29 still require customer decisions because Pune and Delhi lack the requested biryanis. In separate follow-ups, selecting a related dish reached checkout in both cities. For case 5, choosing ten ₹228 paneer portions left the cart empty until the customer approved the ₹2,280 total above their ₹400 budget. The next yes triggered a second checkout prompt. No purchase was made. These follow-ups are excluded from the 37/40 score.
 

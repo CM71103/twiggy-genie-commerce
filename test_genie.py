@@ -13,6 +13,9 @@ def dish(name, key, price=140, rating=4.2):
 
 class GenieTests(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
+        local_rules = patch.dict("os.environ", {"GENIE_USE_LOCAL_RULES": "1"})
+        local_rules.start()
+        self.addCleanup(local_rules.stop)
         self.session = SimpleNamespace(list_tools=AsyncMock(return_value=SimpleNamespace(tools=[])))
         self.state = genie.Conversation()
         self.cart = {"items": [], "total": 0}
@@ -42,6 +45,41 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
     async def send(self, message):
         events = [json.loads(e) async for e in genie.run(self.session, self.state, message)]
         return {e["type"]: e["data"] for e in events}
+
+    async def test_typed_shortcut_uses_gemini_and_only_browses(self):
+        self.menu = [dish("Spicy Paneer", "p")]
+        self.session.list_tools.return_value = SimpleNamespace(tools=[
+            SimpleNamespace(name="search_restaurants", description="Search", inputSchema={"type": "object"}),
+            SimpleNamespace(name="place_order", description="Place", inputSchema={"type": "object"}),
+        ])
+        prompt = "Show me spicy vegetarian options."
+        model_inputs = []
+
+        async def fake_model(messages, tools):
+            model_inputs.append(messages)
+            self.assertNotIn("place_order", {tool["name"] for tool in tools})
+            if len(model_inputs) == 1:
+                self.assertEqual(messages[-1], {"role": "user", "content": prompt})
+                yield "answer", {"text": "", "calls": [{
+                    "id": "search", "name": "search_restaurants", "input": {"diet": "veg", "min_spice": 4}
+                }]}
+            else:
+                yield "answer", {"text": "Try Spicy Paneer.", "calls": []}
+
+        with patch.dict("os.environ", {"GENIE_USE_LOCAL_RULES": "0"}), patch.object(genie, "model", fake_model):
+            result = await self.send(prompt)
+        self.assertEqual(len(model_inputs), 2)
+        self.assertEqual(self.calls[1], ("search_restaurants", {"diet": "veg", "min_spice": 4, "max_price": 500}))
+        self.assertEqual(result["options"][0]["dish_id"], "p")
+        self.assertFalse(self.cart["items"])
+        self.assertNotIn("checkout", result)
+
+    async def test_checkout_approval_bypasses_gemini(self):
+        self.state.pending = {"id": "preview", "high": True}
+        with patch.dict("os.environ", {"GENIE_USE_LOCAL_RULES": "0"}), patch.object(genie, "model") as model:
+            self.assertTrue((await self.send("yes"))["checkout"]["additional_confirmation"])
+            model.assert_not_called()
+        self.assertFalse(self.calls)
 
     async def test_biriyani_for_two_shows_options_without_editing_cart(self):
         self.menu = [dish("Veg Dum Biryani", "a", price=180), dish("Paneer Biryani", "b", price=220),
