@@ -15,6 +15,46 @@ class SessionTests(unittest.TestCase):
         limits.start()
         self.addCleanup(limits.stop)
 
+    def test_google_hidden_without_credentials(self):
+        with patch.object(main, "google_config", return_value=None):
+            self.assertFalse(self.client.get("/api/auth/google/available").json()["enabled"])
+            self.assertEqual(self.client.get("/api/auth/google/start").status_code, 404)
+
+    def test_google_callback_checks_state_and_issues_cookie(self):
+        config = ("client", "secret", "https://example.com/api/auth/google/callback")
+        with patch.object(main, "google_config", return_value=config), patch.object(main, "db") as db, \
+                patch.object(main.httpx, "post") as exchange, patch.object(main.id_token, "verify_oauth2_token") as verify:
+            browser = TestClient(main.app, base_url="https://example.com", follow_redirects=False)
+            self.addCleanup(browser.close)
+            from urllib.parse import parse_qs, urlsplit
+
+            start = browser.get("/api/auth/google/start")
+            query = parse_qs(urlsplit(start.headers["location"]).query)
+            self.assertEqual(query["code_challenge_method"], ["S256"])
+            result = browser.get("/api/auth/google/callback", params={"code": "code", "state": "wrong"})
+            self.assertEqual(result.headers["location"], "/?google=error")
+            exchange.assert_not_called()
+
+            start = browser.get("/api/auth/google/start")
+            query = parse_qs(urlsplit(start.headers["location"]).query)
+            exchange.return_value.json.return_value = {"id_token": "id-token"}
+            verify.return_value = {"sub": "subject", "email": "customer@example.com",
+                                   "email_verified": True, "nonce": query["nonce"][0]}
+            result = browser.get("/api/auth/google/callback", params={"code": "code", "state": query["state"][0]})
+            self.assertEqual(result.headers["location"], "/?google=continue")
+            self.assertIn("HttpOnly", result.headers.get_list("set-cookie")[-1])
+            self.assertEqual(db.google_tickets.insert_one.call_args.args[0]["subject"], "subject")
+
+    def test_google_onboarding_waits_for_profile(self):
+        with patch.object(main, "google_config", return_value=True), patch.object(main, "db") as db:
+            db.google_tickets.find_one.return_value = {"subject": "subject", "email": "customer@example.com"}
+            db.users.find_one.return_value = None
+            response = self.client.post("/api/auth/google/finish",
+                                        headers={"Cookie": "twiggy_google_ticket=ticket",
+                                                 "Content-Type": "application/json"}, content="null")
+            self.assertEqual(response.json(), {"needs_profile": True})
+            db.google_tickets.find_one_and_delete.assert_not_called()
+
     def test_browser_policy(self):
         response = self.client.get("/")
         self.assertEqual(response.status_code, 200)

@@ -10,6 +10,7 @@ const toolLabels = {
 
 let token = sessionStorage.getItem('twiggyToken');
 let signup = false;
+let googleOnboarding = false;
 let busy = false;
 let cartVersion = 0;
 let cartSignature = null;
@@ -183,7 +184,7 @@ el('auth').addEventListener('submit', async event => {
   event.preventDefault();
   const form = Object.fromEntries(new FormData(event.currentTarget));
   const body = {email: form.email, password: form.password};
-  if (signup) {
+  if (signup || googleOnboarding) {
     body.profile = {
       city: form.city.trim(), address: form.address.trim(), diet: form.diet,
       budget: Number(form.budget), allergens: form.allergens.split(',').map(value => value.trim()).filter(Boolean)
@@ -192,17 +193,13 @@ el('auth').addEventListener('submit', async event => {
   el('submitAuth').disabled = el('mode').disabled = true;
   showAuthError('');
   try {
-    const response = await fetch('/api/' + (signup ? 'signup' : 'login'), {
-      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+    const response = await fetch(googleOnboarding ? '/api/auth/google/finish' : '/api/' + (signup ? 'signup' : 'login'), {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify(googleOnboarding ? body.profile : body)
     });
     const data = await response.json();
     if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Check your account details.');
-    token = data.token;
-    sessionStorage.setItem('twiggyToken', token);
-    el('auth').elements.password.value = '';
-    showAccount();
-    el('message').focus();
-    loadCart();
+    startSession(data.token);
   } catch (error) {
     showAuthError(error.message);
   } finally {
@@ -344,5 +341,64 @@ async function loadCart({shared = false} = {}) {
   }
 }
 
-showAccount();
-loadCart();
+function startSession(newToken) {
+  token = newToken;
+  sessionStorage.setItem('twiggyToken', token);
+  el('auth').elements.password.value = '';
+  showAccount();
+  el('message').focus();
+  loadCart();
+}
+
+async function initAccount() {
+  const url = new URL(location.href);
+  const result = url.searchParams.get('google');
+  if (result) {
+    url.searchParams.delete('google');
+    history.replaceState(null, '', url);
+  }
+  if (result === 'continue') {
+    try {
+      const response = await fetch('/api/auth/google/finish', {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: 'null'
+      });
+      if (!response.ok) throw new Error('Google sign-in expired. Please try again.');
+      const data = await response.json();
+      if (data.token) {
+        startSession(data.token);
+        return;
+      }
+      if (data.needs_profile) {
+        googleOnboarding = true;
+        el('profile').hidden = el('profile').disabled = false;
+        for (const field of ['email', 'password']) {
+          el(field + '-field').hidden = true;
+          el('auth').elements[field].disabled = true;
+        }
+        el('mode').hidden = true;
+        el('submitAuth').textContent = 'Save preferences';
+        if (token) {
+          token = null;
+          sessionStorage.removeItem('twiggyToken');
+        }
+        showAccount();
+        el('auth').elements.city.focus();
+        return;
+      }
+    } catch (error) {
+      showAuthError(error.message);
+    }
+  } else if (result === 'error') {
+    showAuthError('Google sign-in could not finish. Please try again.');
+  }
+  showAccount();
+  loadCart();
+  try {
+    const response = await fetch('/api/auth/google/available');
+    if (response.ok && (await response.json()).enabled) el('google-login').hidden = false;
+  } catch {
+    // Email sign-in remains available.
+  }
+}
+
+initAccount();

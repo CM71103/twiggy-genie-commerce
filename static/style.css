@@ -283,3 +283,16 @@ h1 em { color: var(--accent); font-weight: inherit; }
   body:has(#checkout:not([hidden])) .cart-link { color: white; background: var(--accent); }
   body:has(#checkout:not([hidden])) .cart-link span { color: white; }
 }
+
+.google-login {
+  display: grid;
+  place-items: center;
+  min-height: 48px;
+  margin-bottom: 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--control-radius);
+  color: var(--forest);
+  text-decoration: none;
+  font-weight: 600;
+}
+.google-login:hover { background: var(--leaf); }

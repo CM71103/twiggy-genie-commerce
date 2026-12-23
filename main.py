@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import hashlib
 import hmac
 import json
@@ -8,15 +9,20 @@ import secrets
 import time
 from contextlib import asynccontextmanager
 from collections import deque
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urlencode, urlsplit
 from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
-from fastapi.responses import FileResponse, StreamingResponse, JSONResponse
+from fastapi.responses import FileResponse, StreamingResponse, JSONResponse, RedirectResponse
 from fastapi.exceptions import RequestValidationError
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from google.auth import exceptions as google_errors
+from google.auth.transport.requests import Request as GoogleRequest
+from google.oauth2 import id_token
 from pymongo.errors import DuplicateKeyError
 from starlette.concurrency import run_in_threadpool
 
@@ -157,6 +163,118 @@ def login(data: Login):
     db.users.update_one({"_id": row["_id"]}, {"$set": {"token_hash": fingerprint(token),
                                                          "token_expires": time.time() + SESSION_SECONDS},
                                          "$unset": {"preview": ""}})
+    return {"token": token}
+
+
+GOOGLE_COOKIE = "twiggy_google_flow"
+GOOGLE_TICKET = "twiggy_google_ticket"
+GOOGLE_PATH = "/api/auth/google"
+GOOGLE_TTL = 600
+
+
+def google_config():
+    client_id = os.getenv("GOOGLE_OAUTH_CLIENT_ID")
+    secret = os.getenv("GOOGLE_OAUTH_CLIENT_SECRET")
+    origin = os.getenv("GOOGLE_OAUTH_ORIGIN")
+    if not origin and os.getenv("RENDER_EXTERNAL_HOSTNAME"):
+        origin = "https://" + os.environ["RENDER_EXTERNAL_HOSTNAME"]
+    if not (client_id and secret and origin):
+        return None
+    url = urlsplit(origin)
+    if url.scheme != "https" or not url.hostname or url.username or url.query or url.fragment or url.path not in ("", "/"):
+        return None
+    return client_id, secret, origin.rstrip("/") + GOOGLE_PATH + "/callback"
+
+
+def google_cookie(response, name, value):
+    response.set_cookie(name, value, max_age=GOOGLE_TTL, httponly=True, secure=True, samesite="lax",
+                        path=GOOGLE_PATH)
+
+
+@app.get(GOOGLE_PATH + "/available")
+def google_available():
+    return {"enabled": google_config() is not None}
+
+
+@app.get(GOOGLE_PATH + "/start")
+def google_start():
+    config = google_config()
+    if not config:
+        raise HTTPException(404, "Google sign-in is unavailable")
+    client_id, _, redirect = config
+    state, verifier, nonce = (secrets.token_urlsafe(32) for _ in range(3))
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
+    query = urlencode({"client_id": client_id, "redirect_uri": redirect, "response_type": "code",
+                       "scope": "openid email", "state": state, "nonce": nonce,
+                       "code_challenge_method": "S256", "code_challenge": challenge})
+    response = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + query, status_code=303)
+    google_cookie(response, GOOGLE_COOKIE, ".".join((state, verifier, nonce)))
+    response.delete_cookie(GOOGLE_TICKET, path=GOOGLE_PATH)
+    return response
+
+
+@app.get(GOOGLE_PATH + "/callback")
+def google_callback(request: Request, code: str = "", state: str = ""):
+    response = RedirectResponse("/?google=error", status_code=303)
+    response.delete_cookie(GOOGLE_COOKIE, path=GOOGLE_PATH)
+    flow = request.cookies.get(GOOGLE_COOKIE, "").split(".")
+    config = google_config()
+    if not config or len(flow) != 3 or not code or not hmac.compare_digest(flow[0].encode(), state.encode()):
+        return response
+    client_id, secret, redirect = config
+    try:
+        exchange = httpx.post("https://oauth2.googleapis.com/token", timeout=10,
+                              data={"code": code, "client_id": client_id, "client_secret": secret,
+                                    "redirect_uri": redirect, "grant_type": "authorization_code",
+                                    "code_verifier": flow[1]})
+        exchange.raise_for_status()
+        payload = id_token.verify_oauth2_token(exchange.json()["id_token"], GoogleRequest(), client_id)
+        if payload.get("nonce") != flow[2] or payload.get("email_verified") is not True:
+            return response
+        subject, email = payload["sub"], payload["email"]
+        if not isinstance(subject, str) or not subject or not isinstance(email, str) or not email:
+            return response
+    except (httpx.HTTPError, google_errors.GoogleAuthError, ValueError, KeyError):
+        return response
+    ticket = secrets.token_urlsafe(32)
+    db.google_tickets.insert_one({"_id": fingerprint(ticket), "subject": subject, "email": email,
+                                  "expires": datetime.now(timezone.utc) + timedelta(seconds=GOOGLE_TTL)})
+    response.headers["location"] = "/?google=continue"
+    google_cookie(response, GOOGLE_TICKET, ticket)
+    return response
+
+
+@app.post(GOOGLE_PATH + "/finish")
+def google_finish(request: Request, response: Response, profile: Profile | None = None):
+    if not google_config():
+        raise HTTPException(404, "Google sign-in is unavailable")
+    if request.headers.get("content-type", "").split(";", 1)[0] != "application/json":
+        raise HTTPException(415, "Send JSON to finish Google sign-in")
+    ticket = request.cookies.get(GOOGLE_TICKET)
+    if not ticket:
+        raise HTTPException(401, "Start Google sign-in again")
+    match = {"_id": fingerprint(ticket), "expires": {"$gt": datetime.now(timezone.utc)}}
+    identity = db.google_tickets.find_one(match)
+    if identity is None:
+        raise HTTPException(401, "Google sign-in expired. Start again.")
+    owner = {"google_subject": identity["subject"]}
+    account = db.users.find_one(owner, {"_id": 1})
+    if account is None and profile is None:
+        return {"needs_profile": True}
+    if db.google_tickets.find_one_and_delete(match) is None:
+        raise HTTPException(401, "Google sign-in expired. Start again.")
+    response.delete_cookie(GOOGLE_TICKET, path=GOOGLE_PATH)
+    if account is None:
+        try:
+            return {"token": create_user(profile, google_subject=identity["subject"], google_email=identity["email"])}
+        except DuplicateKeyError:
+            # A concurrent sign-in may have completed this Google account's onboarding.
+            if db.users.find_one(owner, {"_id": 1}) is None:
+                raise
+    token = secrets.token_urlsafe(32)
+    db.users.update_one(owner, {"$set": {"token_hash": fingerprint(token),
+                                        "token_expires": time.time() + SESSION_SECONDS},
+                                "$unset": {"preview": ""}})
     return {"token": token}
 
 

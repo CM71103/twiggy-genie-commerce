@@ -26,6 +26,12 @@ docker compose cp PATH_TO_OFFICIAL_ZIP web:/tmp/twiggy_genie_v1.zip
 docker compose exec web python commerce.py /tmp/twiggy_genie_v1.zip
 ~~~
 
+## Optional Google sign-in
+
+Create a Google OAuth client of type **Web application**. Register `https://YOUR-RENDER-HOST/api/auth/google/callback` as an authorized redirect URI. In Render, set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`. The callback uses the Render hostname automatically. For a custom HTTPS domain, set `GOOGLE_OAUTH_ORIGIN` to the site's origin without a trailing path.
+
+For public Google sign-in, configure the OAuth consent screen for an external audience and publish it. In Google's testing mode, add the accounts that will test the sign-in. Without the environment variables, Genie hides the Google button. Google sign-in creates a separate account identified by Google's account ID and asks for delivery preferences on first use. Existing email accounts, their order history and the evaluation token flow continue to work.
+
 ## Ordering features
 
 - **Add & review** adds the selected catalogue dish and opens its checkout preview. Genie rechecks the dish, the price, and delivery limits before adding it. Only a separate approval can place the order.
