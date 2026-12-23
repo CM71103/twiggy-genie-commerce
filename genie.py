@@ -336,6 +336,14 @@ def browse_request(message):
     text = " ".join(message.casefold().split()).strip(" .!")
     text = REQUEST_BUDGET.sub(" ", text, count=1)
     text = AVOID.sub(" ", text).replace(",", " ")
+    cuisine = re.fullmatch(
+        r"(?:give me something from |show me |i want |suggest )?(?:the )?"
+        r"([a-z]+(?: [a-z]+){0,2}) cuisine(?: please)?",
+        " ".join(text.split()),
+    )
+    if cuisine:
+        return {"cuisine": cuisine[1]}
+
     text = re.sub(r"\b(?:i am|i'm|please|show me|i want|a|some|food|meal|lunch|dinner|breakfast|vegetarian|veg|jain)\b", " ", text)
     text = " ".join(text.split())
     if text in CUISINES or text == "dessert":
@@ -593,7 +601,18 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
                     ranked = sorted(choices, key=lambda d: (-d["rating"], d["eta"], d["price"]))
                     if re.search(r"\b(lunch|dinner|breakfast|meal)\b", text):
                         ranked = rank_meals(ranked, False)
-                if not ranked:
+                if not ranked and browse and browse.get("cuisine"):
+                    cuisine = browse["cuisine"].title()
+                    other_filters = {key: value for key, value in filters.items() if key != "cuisine"}
+                    emit(event("tool", "search_restaurants"))
+                    other, unavailable = await invoke(session, "search_restaurants", other_filters)
+                    cuisines = sorted({r["cuisine"] for r in other.get("restaurants", [])
+                                       if r.get("cuisine") and r.get("dishes")}) if not unavailable else []
+                    reply = f"I couldn’t find any {cuisine} dishes that fit in your delivery area."
+                    if cuisines:
+                        reply += f" Available cuisines that fit your preferences include {', '.join(cuisines[:4])}."
+                    reply += " Which cuisine would you like to try?"
+                elif not ranked:
                     reply = "I couldn’t find a match within your preferences. Which other dish would you like?"
                 elif requested and not matches:
                     reply = f"I couldn’t find {requested} within your preferences. Would you like one of these instead?"

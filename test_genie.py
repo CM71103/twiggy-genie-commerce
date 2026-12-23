@@ -43,6 +43,22 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
         events = [json.loads(e) async for e in genie.run(self.session, self.state, message)]
         return {e["type"]: e["data"] for e in events}
 
+    async def test_unavailable_cuisine_suggests_eligible_cuisines_without_editing_cart(self):
+        search = AsyncMock(side_effect=[
+            (self.cart, False), ({"restaurants": []}, False),
+            ({"restaurants": [{"cuisine": "South Indian", "dishes": self.menu},
+                              {"cuisine": "Chinese", "dishes": []}]}, False),
+        ])
+        with patch.object(genie, "invoke", search):
+            result = await self.send("Give me something from Italian Cuisine")
+        self.assertIn("Italian", result["reply"])
+        self.assertIn("South Indian", result["reply"])
+        self.assertNotIn("Chinese", result["reply"])
+        calls = [call.args[1:] for call in search.await_args_list]
+        self.assertEqual([name for name, _ in calls], ["view_cart", "search_restaurants", "search_restaurants"])
+        self.assertEqual(calls[1][1]["cuisine"], "italian")
+        self.assertEqual(calls[2][1], {"max_price": 500})
+
     async def test_spicy_order_previews_with_constraints(self):
         self.menu = [dish("Kadai Paneer", "p")]
         result = await self.send("order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian")
