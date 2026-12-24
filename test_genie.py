@@ -316,7 +316,7 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
         payload = {e["type"]: e["data"] for e in events}
         self.assertEqual(payload["options"][0]["dish_id"], "d")
 
-    async def test_stale_eta_and_diet_relax_on_empty_new_search(self):
+    async def test_empty_search_preserves_eta_and_diet(self):
         self.state.eta = 20
         self.state.requested_diet = "jain"
         self.menu = [dish("Chilli Paneer", "p", price=240)]
@@ -331,8 +331,18 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(genie, "invoke", new=AsyncMock(side_effect=empty_then_found)):
             result = await self.send("chilli paneer", "order", query="chilli paneer", quantity=1)
-        self.assertIn("checkout", result)
-        self.assertEqual(self.cart["total"], 240)
+        self.assertNotIn("checkout", result)
+        self.assertFalse(self.cart["items"])
+        self.assertEqual(self.state.requested_diet, "jain")
+        self.assertEqual(self.state.eta, 20)
+        self.assertEqual(len(self.calls), 2)
+
+    async def test_empty_browse_preserves_prior_budget(self):
+        self.state.budget = 100
+        self.menu = [dish("Paneer Roll", "p", price=240)]
+        result = await self.send("what else?", "browse")
+        self.assertNotIn("options", result)
+        self.assertEqual(self.state.budget, 100)
 
     def test_city_aliases(self):
         import commerce

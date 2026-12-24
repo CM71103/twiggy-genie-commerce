@@ -73,6 +73,10 @@ Run this against an empty MongoDB database before importing the demo catalogue o
 
 ## Connect an MCP client
 
+With the Python dependencies installed, run `python try_mcp.py` to test Render with the official MCP Python client. It creates a fresh Hyderabad test user, lists the tools, checks the menu, adds two vegetarian biryanis and verifies the preview. It never places an order or prints the token. To test a local service seeded with the contest catalogue, run `python try_mcp.py http://127.0.0.1:8000`.
+
+For manual testing on Render, replace `http://127.0.0.1:8000` in both addresses below with `https://twiggy-genie-commerce-4803.onrender.com`.
+
 ~~~powershell
 $profile = @{diet="veg"; allergens=@("peanut"); city="Bengaluru"; budget=300} | ConvertTo-Json
 $token = (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/eval/token -ContentType application/json -Body $profile).token

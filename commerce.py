@@ -307,7 +307,7 @@ def save_cart(db, user_id, cart, session):
     )
 
 
-def run(db, user_id, profile, name, args):
+def run(db, user_id, name, args):
     args = {key: value for key, value in args.items() if value is not None}
     owner = {"_id": user_id}
 
@@ -326,13 +326,15 @@ def run(db, user_id, profile, name, args):
                 stage = "CANCELLED"
             return dict(order["snapshot"], order_id=order["_id"], status=stage)
 
+        # Read the delivery city in the same transaction as the cart, including retries.
+        account = db.users.find_one(owner, {"profile": 1, "cart": 1, "preview": 1}, session=session)
+        if account is None:
+            raise ValueError("User unavailable")
+        profile = account["profile"]
         local, dishes = catalogue(db, profile, session)
         if name in {"search_restaurants", "get_menu"}:
             return find(local, dishes, profile, args, name == "get_menu")
 
-        account = db.users.find_one(owner, {"cart": 1, "preview": 1}, session=session)
-        if account is None:
-            raise ValueError("User unavailable")
         cart = account.get("cart", {"quantities": {}, "budget": profile["budget"]})
         if name == "add_to_cart":
             current = edit(args, cart, profile, dishes, local)

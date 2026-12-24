@@ -80,7 +80,7 @@ Use action browse for general requests, dish families, categories (desserts, sna
 healthy), recommendations and preferences. Never pick a variant.
 Use order only for explicit requests for a specific named dish. Use delegate only when
 the customer explicitly asks you to choose a meal for them. Use meal=true for meals like dinner.
-The customer ALWAYS has a saved budget. "Within my budget" or "reset" means reset_filters=true.
+The customer ALWAYS has a saved budget. Only set reset_filters=true when explicitly asked to clear all filters. "Within my budget" preserves active limits.
 Meal suggestions including breakfast, lunch and dinner are browse with meal=true, never ask
 for a budget. Only an amount with no meal or food preference, or a vague greeting/request, needs
 clarify with one short question in the customer's language.
@@ -325,7 +325,6 @@ class Conversation:
     quantity: int = 1
     requested_diet: str | None = None
     avoided: set[str] = field(default_factory=set)
-    clarifying: bool = False
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
@@ -664,8 +663,6 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
     session = runtime.context.session
     conversation = runtime.context.conversation
     conversation.offers.clear()
-    was_clarifying = conversation.clarifying
-    conversation.clarifying = False
     handled = False
     async for item in handle_confirmation(session, conversation, turn["message"], turn["language"]):
         emit(item)
@@ -686,15 +683,6 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
         emit(event("reply", "I couldn’t understand that request. Could you rephrase it?"))
         return {"route": "done"}
     intent = normalize_food_terms(intent, turn["message"])
-    had_stale_overrides = (
-        not was_clarifying
-        and not cart["items"]
-        and not intent.reset_filters
-        and intent.budget is None
-        and intent.max_eta is None
-        and intent.diet is None
-        and (conversation.budget is not None or conversation.eta is not None or conversation.requested_diet is not None)
-    )
     update_order_constraints(conversation, intent)
     if intent.hinglish:
         turn["language"] = "hinglish"
@@ -709,7 +697,6 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
                 )
             else:
                 question = localize(turn["language"], "Which dish or cuisine would you like?", "Kaunsi dish ya cuisine chahiye?")
-        conversation.clarifying = True
         show_choices(emit, conversation, question, [])
         return {"route": "done"}
     if intent.action == "review":
@@ -737,7 +724,7 @@ async def prepare_turn(turn: AgentTurn, runtime: Runtime[TurnContext]):
         return {"route": "done"}
 
     if intent.action in {"browse", "cuisines"} or (intent.action in {"order", "delegate"} and not cart["items"]):
-        await catalogue_request(turn, conversation, session, cart, emit, intent, had_stale_overrides)
+        await catalogue_request(turn, conversation, session, cart, emit, intent)
         return {"route": "done"}
 
     instructions = SYSTEM
@@ -825,11 +812,11 @@ async def ask_model(turn: AgentTurn, runtime: Runtime[TurnContext]):
     return {"route": "done"}
 
 
-async def catalogue_request(turn, conversation, session, cart, emit, intent, can_relax_stale=False):
+async def catalogue_request(turn, conversation, session, cart, emit, intent):
     filters = intent.model_dump(include={"cuisine", "min_spice", "max_spice", "min_rating"}, exclude_defaults=True)
     args = constrain_search(filters, conversation, cart, turn["default_budget"])
     if intent.query.strip() and intent.action != "cuisines" and not (intent.light and intent.meal):
-        await portion_options(turn, session, conversation, args, emit, intent, cart, can_relax_stale)
+        await portion_options(turn, session, conversation, args, emit, intent, cart)
         return
     emit(event("tool", "search_restaurants"))
     data, failed = await invoke(session, "search_restaurants", args)
@@ -837,15 +824,6 @@ async def catalogue_request(turn, conversation, session, cart, emit, intent, can
         show_choices(emit, conversation, "I couldn’t check the menu right now. Please try again.", [])
         return
     choices = offered_dishes(data, args, cart, conversation.quantity)
-    if not choices and can_relax_stale:
-        conversation.budget = None
-        conversation.eta = None
-        conversation.requested_diet = None
-        args = constrain_search(filters, conversation, cart, turn["default_budget"])
-        emit(event("tool", "search_restaurants"))
-        data, failed = await invoke(session, "search_restaurants", args)
-        if not failed:
-            choices = offered_dishes(data, args, cart, conversation.quantity)
     if intent.action == "cuisines" or (not choices and intent.cuisine):
         prefix = ""
         if not choices and intent.cuisine:
@@ -892,7 +870,7 @@ async def recommend(turn, session, conversation, emit, dish):
         emit(item)
 
 
-async def portion_options(turn, session, conversation, args, emit, intent, cart, can_relax_stale=False):
+async def portion_options(turn, session, conversation, args, emit, intent, cart):
     quantity = conversation.quantity
     name = intent.query.strip().casefold()
     filters = {k: v for k, v in args.items() if k != "max_price"}
@@ -912,23 +890,6 @@ async def portion_options(turn, session, conversation, args, emit, intent, cart,
     eligible = [d for d in dishes if d["price"] <= capped["max_price"]]
     matches_by_name = [d for d in dishes if matches(d)]
     options = [d for d in eligible if matches(d)]
-    if not options and can_relax_stale:
-        conversation.eta = None
-        conversation.requested_diet = None
-        conversation.budget = None
-        refreshed = constrain_search(
-            intent.model_dump(include={"cuisine", "min_spice", "max_spice", "min_rating"}, exclude_defaults=True),
-            conversation, cart, turn["default_budget"],
-        )
-        filters = {k: v for k, v in refreshed.items() if k != "max_price"}
-        emit(event("tool", "search_restaurants"))
-        data, failed = await invoke(session, "search_restaurants", filters)
-        if not failed:
-            capped = dict(filters, max_price=refreshed["max_price"])
-            dishes = offered_dishes(data, capped, cart, quantity)
-            eligible = [d for d in dishes if d["price"] <= capped["max_price"]]
-            matches_by_name = [d for d in dishes if matches(d)]
-            options = [d for d in eligible if matches(d)]
     exact = rank_matches(eligible, name)
     recipes = {d["name"].casefold().split(" (")[0] for d in eligible if matches(d)}
     if intent.action == "order" and exact and len(recipes) == 1 and not cart["items"]:

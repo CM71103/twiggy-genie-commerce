@@ -384,7 +384,7 @@ def update_profile_location(
 
 
 def execute(uid, name, args):
-    return commerce.run(db, uid, read_profile(uid), name, args)
+    return commerce.run(db, uid, name, args)
 
 
 def find_usual(uid):
