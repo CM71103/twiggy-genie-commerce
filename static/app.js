@@ -32,6 +32,7 @@ function showAccount() {
 }
 
 function renderLocation(profile) {
+  deliveryGPS = null;
   currentProfile = profile;
   const label = profile.address ? profile.city + ' · ' + profile.address : profile.city;
   el('delivery-city').textContent = 'Delivering in ' + label;
@@ -53,7 +54,15 @@ function renderCityChips(activeCity) {
     btn.textContent = city;
     const isCurrent = city.toLowerCase() === norm;
     btn.setAttribute('aria-pressed', isCurrent ? 'true' : 'false');
-    btn.addEventListener('click', () => saveLocation({city, address: el('location-address').value.trim()}));
+    btn.addEventListener('click', () => {
+      if (city !== el('location-city').value) {
+        deliveryGPS = null;
+        el('location-address').value = '';
+      }
+      el('location-city').value = city;
+      renderCityChips(city);
+      el('location-status').hidden = true;
+    });
     container.append(btn);
   }
 }
@@ -61,6 +70,12 @@ function renderCityChips(activeCity) {
 function setLocationPanel(open) {
   el('location-panel').hidden = !open;
   el('change-location').setAttribute('aria-expanded', open ? 'true' : 'false');
+  if (!open) {
+    el('quick-location').dispatchEvent(new Event('cancel-detection'));
+    deliveryGPS = null;
+    el('location-city').value = currentProfile?.city || '';
+    el('location-address').value = currentProfile?.address || '';
+  }
   if (open) {
     el('location-status').hidden = true;
     el('location-city').focus();
@@ -77,7 +92,7 @@ async function showDeliveryCity(authToken) {
       const {cities} = await citiesRes.json();
       if (Array.isArray(cities) && cities.length) supportedCities = cities;
     }
-    if (!profileRes.ok) return;
+    if (!profileRes.ok || deliveryGPS) return;
     const profile = await profileRes.json();
     if (token !== authToken || !profile.city) return;
     renderLocation(profile);
@@ -88,8 +103,9 @@ async function showDeliveryCity(authToken) {
 
 async function saveLocation(payload) {
   if (!token || busy) return;
+  el('quick-location').dispatchEvent(new Event('cancel-detection'));
   el('save-location').disabled = true;
-  el('detect-location').disabled = true;
+  el('quick-location').disabled = true;
   for (const btn of el('city-chips').querySelectorAll('button')) btn.disabled = true;
   el('location-status').hidden = true;
   try {
@@ -105,8 +121,9 @@ async function saveLocation(payload) {
     const data = await response.json();
     if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'Could not update location.');
     renderLocation(data.profile);
+    el('checkout').hidden = true;
+    el('review-cart').hidden = !Number(el('nav-count').textContent);
     if (data.city_changed) {
-      el('checkout').hidden = true;
       el('placed').hidden = true;
       displayCart({items: [], total: 0});
       addMessage('Delivering in ' + data.profile.city + '. Ask Genie for dishes here.', 'trace');
@@ -122,7 +139,7 @@ async function saveLocation(payload) {
     el('location-status').hidden = false;
   } finally {
     el('save-location').disabled = false;
-    el('detect-location').disabled = false;
+    el('quick-location').disabled = false;
     for (const btn of el('city-chips').querySelectorAll('button')) btn.disabled = false;
   }
 }
@@ -269,6 +286,7 @@ function displayOptions(items) {
 
 el('mode').addEventListener('click', () => {
   signup = !signup;
+  el('signup-location').dispatchEvent(new Event('cancel-detection'));
   el('profile').hidden = !signup;
   el('profile').disabled = !signup;
   el('auth').elements.password.autocomplete = signup ? 'new-password' : 'current-password';
@@ -283,7 +301,7 @@ el('auth').addEventListener('submit', async event => {
   const body = {email: form.email, password: form.password};
   if (signup || googleOnboarding) {
     body.profile = {
-      city: form.city.trim(), address: form.address.trim(), diet: form.diet,
+      ...signupGPS, city: form.city.trim(), address: form.address.trim(), diet: form.diet,
       budget: Number(form.budget), allergens: form.allergens.split(',').map(value => value.trim()).filter(Boolean)
     };
   }
@@ -342,32 +360,41 @@ el('location-form').addEventListener('submit', event => {
   const city = el('location-city').value.trim();
   const address = el('location-address').value.trim();
   if (!city) return;
-  saveLocation({city, address});
+  saveLocation({city, address, ...deliveryGPS});
 });
-if ('geolocation' in navigator) {
-  el('detect-location').hidden = false;
-  el('detect-location').addEventListener('click', () => {
-    if (!token || busy) return;
-    el('detect-location').disabled = true;
-    el('location-status').textContent = 'Detecting your location…';
-    el('location-status').hidden = false;
-    navigator.geolocation.getCurrentPosition(
-      pos => {
-        saveLocation({
-          latitude: pos.coords.latitude,
-          longitude: pos.coords.longitude,
-          address: el('location-address').value.trim(),
-        });
-      },
-      () => {
-        el('detect-location').disabled = false;
-        el('location-status').textContent = 'Location access is unavailable. Choose a city above instead.';
-        el('location-status').hidden = false;
-      },
-      {enableHighAccuracy: false, timeout: 8000, maximumAge: 60000}
-    );
-  });
+let signupGPS = null;
+let deliveryGPS = null;
+const signupCity = el('auth').elements.city;
+signupCity.addEventListener('input', () => {
+  el('signup-location').dispatchEvent(new Event('cancel-detection'));
+  signupGPS = null;
+  el('signup-location-status').hidden = true;
+});
+el('location-city').addEventListener('input', () => {
+  deliveryGPS = null;
+  el('location-status').hidden = true;
+});
+enableLocation(el('signup-location'), el('signup-location-status'), (city, coordinates) => {
+  if (signupCity.value && signupCity.value !== city) el('auth').elements.address.value = '';
+  signupCity.value = city;
+  signupGPS = coordinates;
+  return city + ' detected. Enter your street address. Creating your account saves this location for delivery estimates.';
+});
+
+function previewGPS(city, coordinates) {
+  if (!token) return 'Sign in to update your location.';
+  setLocationPanel(true);
+  el('location-city').value = city;
+  if (currentProfile?.city !== city) el('location-address').value = '';
+  deliveryGPS = coordinates;
+  renderCityChips(city);
+  el('location-address').focus();
+  return city + ' detected. Check your address and choose Update location to save your coordinates.';
 }
+el('quick-location').addEventListener('click', () => {
+  if (el('location-panel').hidden) setLocationPanel(true);
+});
+enableLocation(el('quick-location'), el('location-status'), previewGPS);
 
 async function sendMessage(message, dishId) {
   if (!message || busy || !token) return;

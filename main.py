@@ -105,6 +105,18 @@ class Profile(BaseModel):
     city: str = Field(min_length=1, max_length=120)
     budget: int = Field(ge=0)
     address: str = Field(default="", max_length=400)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+
+    @model_validator(mode="after")
+    def validate_position(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("Both coordinates are required")
+        if self.latitude is not None:
+            city, distance = commerce.nearest_city(self.latitude, self.longitude)
+            if distance > 60 or commerce.city_key(self.city) != commerce.city_key(city):
+                raise ValueError("Position outside selected delivery city")
+        return self
 
 
 class Login(BaseModel):
@@ -150,7 +162,7 @@ def password_hash(password, salt):
 def create_user(profile, **account):
     token = secrets.token_urlsafe(32)
     db.users.insert_one({"token_hash": fingerprint(token), "token_expires": time.time() + SESSION_SECONDS,
-                         "profile": profile.model_dump(), **account})
+                         "profile": profile.model_dump(exclude_none=True), **account})
     return token
 
 

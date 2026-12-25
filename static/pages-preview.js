@@ -132,3 +132,8 @@ el('compose').addEventListener('submit', event => {
   respond(text);
 });
 showCart();
+
+enableLocation(el('quick-location'), el('quick-location-status'), city => {
+  el('delivery-city').textContent = 'Interactive preview · ' + city;
+  return city + ' detected. This demo uses the same sample menu in every city.';
+});

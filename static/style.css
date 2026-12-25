@@ -486,3 +486,7 @@ h1 em { color: var(--accent); font-weight: inherit; }
   .reply-pending i:nth-child(3) { animation-delay: .32s; }
   @keyframes reply-pulse { 0%, 60%, 100% { opacity: .32; } 30% { opacity: 1; } }
 }
+
+.gps-action { display: inline-flex; align-items: center; gap: 8px; color: var(--accent); background: var(--leaf); }
+.gps-action::before { content: ''; width: 16px; height: 16px; border: 2px solid currentColor; border-radius: 50%; background: radial-gradient(circle, currentColor 3px, transparent 4px); }
+#signup-location, #signup-location-status, #quick-location-status { margin-bottom: 12px; }

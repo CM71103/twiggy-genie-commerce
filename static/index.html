@@ -8,10 +8,11 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'sha256-03H/EKQ3LJuQsQVJzaVxXiTovqZXv4fPdrGh2+TOZOc='; object-src 'none'; base-uri 'none'; form-action 'self'">
   <title>Genie · Twiggy</title>
   <link rel="preload" href="./dm-sans.woff2" as="font" type="font/woff2" crossorigin>
-  <script src="./identity.js?v=simplex-1" defer></script>
-  <link rel="stylesheet" href="./style.css?v=simplex-1">
+  <script src="./identity.js?v=gps-1" defer></script>
+  <link rel="stylesheet" href="./style.css?v=gps-1">
   <script src="./voice.js?v=2" defer></script>
-  <script src="./app.js?v=simplex-1" defer></script>
+  <script src="./location.js?v=gps-1" defer></script>
+  <script src="./app.js?v=gps-1" defer></script>
   <script src="./extras.js?v=location-1" defer></script>
 </head>
 <body class="genie-page">
@@ -35,6 +36,8 @@
           <label id="password-field">Password<input type="password" name="password" placeholder="At least 8 characters" minlength="8" required autocomplete="current-password"></label>
           <fieldset id="profile" disabled hidden>
             <legend>Delivery preferences</legend>
+            <button type="button" id="signup-location" class="quiet gps-action" hidden>Use current location</button>
+            <p id="signup-location-status" class="inline-status" role="status" hidden></p>
             <label>City<input name="city" list="city-options" placeholder="Bengaluru" maxlength="120" required></label>
             <datalist id="city-options">
               <option value="Bengaluru"></option>
@@ -69,13 +72,15 @@
           <p id="delivery-city" class="delivery-city" aria-live="polite">Delivery location</p>
           <button type="button" id="change-location" class="location-trigger" aria-expanded="false" aria-controls="location-panel" hidden>Change location</button>
         </div>
+        <button type="button" id="quick-location" class="quiet gps-action" hidden>Use current location</button>
         <p id="preview-note" hidden>Sample menu · Simulated checkout</p>
       </div>
+      <p id="quick-location-status" role="status" class="inline-status" hidden></p>
       <section id="location-panel" class="panel location-panel" aria-labelledby="location-title" hidden>
         <div class="location-panel-head">
           <div>
             <h2 id="location-title">Delivery location</h2>
-            <p class="location-hint">Switch cities to browse all restaurants, or update your delivery address.</p>
+            <p class="location-hint">Choose your city and enter your street address. Changing cities clears the cart and group link.</p>
           </div>
           <button type="button" id="close-location" class="quiet">Done</button>
         </div>
@@ -85,7 +90,6 @@
           <label>Delivery address<input id="location-address" name="address" maxlength="400" placeholder="Area, street or landmark" autocomplete="street-address"></label>
           <div class="location-actions">
             <button type="submit" id="save-location" class="primary">Update location</button>
-            <button type="button" id="detect-location" class="quiet" hidden>Use current location</button>
           </div>
         </form>
         <p id="location-status" class="inline-status" role="status" hidden></p>

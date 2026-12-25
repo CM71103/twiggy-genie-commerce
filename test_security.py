@@ -96,6 +96,19 @@ class SessionTests(unittest.TestCase):
                 entries[0] -= 61
             self.assertEqual(self.client.post("/api/login", json={}).status_code, 422)
 
+    def test_signup_location_must_match_delivery_city(self):
+        profile = dict(city="Hyderabad", diet="veg", allergens=[], budget=500,
+                       latitude=17.41, longitude=78.48)
+        with patch.object(main, "db") as db:
+            def register(data):
+                return self.client.post("/api/signup", json={
+                    "email": "test@example.com", "password": "test-pass", "profile": data
+                })
+            self.assertEqual(register(dict(profile, longitude=None)).status_code, 422)
+            self.assertEqual(register(dict(profile, city="Pune")).status_code, 422)
+            self.assertEqual(register(profile).status_code, 201)
+            self.assertEqual(db.users.insert_one.call_args.args[0]["profile"]["latitude"], 17.41)
+
     def test_location_update_clears_cart_on_city_change(self):
         with patch.object(main, "db") as db, patch.object(main, "authenticate", return_value="owner"), \
                 patch.dict(main.genie.conversations, {}, clear=True):
