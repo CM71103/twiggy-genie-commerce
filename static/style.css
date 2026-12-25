@@ -360,7 +360,7 @@ h1 em { color: var(--accent); font-weight: inherit; }
   position: relative;
   isolation: isolate;
   overflow: hidden;
-  background: radial-gradient(ellipse at 85% 60%, #135392, #0a2550 46%, #06132e);
+  background: linear-gradient(115deg, #fff2db 42%, #ffd36b 70%, #f94346);
   color: white;
 }
 .shader-scene, .sky-grid, .sky-noise, .shader-scene canvas {
@@ -370,11 +370,12 @@ h1 em { color: var(--accent); font-weight: inherit; }
   height: 100%;
   pointer-events: none;
 }
-.shader-scene { z-index: -1; }
-.sky-grid { opacity: .17; mix-blend-mode: screen; }
+.shader-scene { z-index: -1; background: inherit; }
+.chat-intro .shader-scene { background: linear-gradient(115deg, #fff2db 52%, #ffd36b 74%, #f94346); }
+.chat-intro .sky-grid { mask-image: linear-gradient(90deg, transparent 32%, black 75%); }
+.sky-grid { z-index: 1; opacity: .22; mix-blend-mode: screen; }
 .sky-noise {
-  mix-blend-mode: screen;
-  mask-image: linear-gradient(100deg, transparent 23%, #0001 43%, #000 79%);
+  mask-image: linear-gradient(100deg, transparent 24%, #0001 49%, #000 71%);
 }
 .plate {
   width: 82%;
@@ -383,7 +384,7 @@ h1 em { color: var(--accent); font-weight: inherit; }
   place-self: center;
   border-radius: 50%;
   background: url("./paneer-hero.webp") 34% 50% / 172% auto no-repeat;
-  box-shadow: 0 12px 32px #020d2880, 0 0 0 1px #ffffff38;
+  box-shadow: 0 12px 32px #55220852, 0 0 0 1px #ffffff38;
 }
 .welcome-photo.sky { display: grid; }
 .welcome-photo .sky-noise { mask-image: none; }
@@ -396,9 +397,9 @@ h1 em { color: var(--accent); font-weight: inherit; }
   border-radius: 16px;
 }
 .chat-intro-copy { padding: clamp(20px, 2.6vw, 36px) 0 clamp(20px, 2.6vw, 36px) clamp(20px, 2.6vw, 36px); }
-.chat-intro h1 { color: white; font: 600 clamp(34px, 3.65vw, 54px)/1.04 "DM Sans", sans-serif; letter-spacing: -.05em; }
-.chat-intro h1 span { display: block; color: #a4d8ff; }
-.chat-intro p { max-width: 32ch; margin-top: 16px; color: #e4edff; text-wrap: pretty; }
+.chat-intro h1 { color: #351d18; font: 600 clamp(34px, 3.65vw, 54px)/1.04 "DM Sans", sans-serif; letter-spacing: -.05em; }
+.chat-intro h1 span { display: block; color: #a92d18; }
+.chat-intro p { max-width: 32ch; margin-top: 16px; color: #53382d; text-wrap: pretty; }
 .chat-intro .plate { width: 78%; max-width: 212px; }
 .chat:has(#starters[hidden]) .chat-intro,
 .chat:has(#messages:not(:empty)) .chat-intro,
@@ -453,6 +454,7 @@ h1 em { color: var(--accent); font-weight: inherit; }
   .genie-page .chat-intro h1 { font-size: clamp(28px, 6.5vw, 40px); }
   .genie-page .chat-intro p { font-size: 14px; margin-top: 8px; }
   .genie-page .chat-intro { min-height: 188px; }
+  .chat-intro .sky-noise { mask-image: linear-gradient(90deg, transparent 35%, #0001 62%, #000 83%); }
   .genie-page .chat-intro .plate { width: 105%; transform: translateX(3%); }
   .genie-page .welcome-photo .plate { width: 144px; }
   .genie-page .starters button { gap: 6px; padding-inline: 8px; }

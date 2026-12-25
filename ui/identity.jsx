@@ -1,6 +1,6 @@
 ﻿import React from 'react';
 import { createRoot } from 'react-dom/client';
-import { NeuroNoise, DotGrid } from '@paper-design/shaders-react';
+import { SimplexNoise, DotGrid } from '@paper-design/shaders-react';
 
 // The CSP in main.py and index.html pins the Paper ShaderMount stylesheet by hash.
 function GenieScene({ moving }) {
@@ -8,9 +8,9 @@ function GenieScene({ moving }) {
     <DotGrid className="sky-grid" width="100%" height="100%" maxPixelCount={900000}
       colorBack="#000000" colorFill="#ffffff" colorStroke="#ffaa00"
       shape="circle" size={2} gapX={32} gapY={32} strokeWidth={0} sizeRange={0} opacityRange={0} />
-    <NeuroNoise className="sky-noise" width="100%" height="100%" maxPixelCount={480000}
-      colorFront="#ffffff" colorMid="#47a6ff" colorBack="#000000"
-      speed={moving ? 1 : 0} brightness={0.05} contrast={0.3} />
+    <SimplexNoise className="sky-noise" width="100%" height="100%" maxPixelCount={480000}
+      colors={["#4449cf", "#ffd1e0", "#f94346", "#ffd36b", "#ffffff"]}
+      speed={moving ? 0.5 : 0} scale={0.6} stepsPerColor={2} softness={0} />
   </>;
 }
 
