@@ -382,9 +382,17 @@ async function sendMessage(message, dishId) {
   el('checkout').hidden = true;
   el('placed').hidden = true;
   addMessage(message, 'user');
+  const pending = document.createElement('div');
+  pending.className = 'reply-pending';
+  pending.setAttribute('role', 'status');
+  pending.setAttribute('aria-label', 'Waiting for Genie');
+  pending.append(document.createElement('i'), document.createElement('i'), document.createElement('i'));
+  el('messages').append(pending);
+  scrollChat();
 
   let draft = null;
   const handleEvent = ({type, data}) => {
+    if (['delta', 'reply', 'error', 'options', 'order'].includes(type)) pending.remove();
     if (type === 'delta') {
       draft ??= addMessage('', 'genie');
       draft.append(document.createTextNode(data));
@@ -431,6 +439,7 @@ async function sendMessage(message, dishId) {
     draft?.remove();
     addMessage(error.message, 'error');
   } finally {
+    pending.remove();
     busy = false;
     input.readOnly = false;
     el('send').disabled = false;

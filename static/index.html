@@ -5,11 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" href="./bowl.svg" type="image/svg+xml">
   <meta name="referrer" content="no-referrer">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'sha256-03H/EKQ3LJuQsQVJzaVxXiTovqZXv4fPdrGh2+TOZOc='; object-src 'none'; base-uri 'none'; form-action 'self'">
   <title>Genie · Twiggy</title>
-  <link rel="stylesheet" href="./style.css?v=menu-2">
+  <link rel="preload" href="./dm-sans.woff2" as="font" type="font/woff2" crossorigin>
+  <script src="./identity.js?v=studio-2" defer></script>
+  <link rel="stylesheet" href="./style.css?v=studio-2">
   <script src="./voice.js?v=2" defer></script>
-  <script src="./app.js?v=menu-2" defer></script>
+  <script src="./app.js?v=studio-2" defer></script>
   <script src="./extras.js?v=location-1" defer></script>
 </head>
 <body class="genie-page">
@@ -25,8 +27,8 @@
   <main class="page">
     <section id="account" class="welcome" aria-labelledby="welcome-title">
       <div class="welcome-form">
-        <h1 id="welcome-title">What’s for dinner?</h1>
-        <p class="intro">Tell Genie what you’re craving. Find dishes nearby, then review your cart before ordering.</p>
+        <h1 id="welcome-title">Order with Genie</h1>
+        <p class="intro">Sign in to find nearby dishes that fit your budget and dietary preferences.</p>
         <a class="google-login" id="google-login" href="/api/auth/google/start" hidden>Continue with Google</a>
         <form id="auth">
           <label id="email-field">Email<input type="email" name="email" placeholder="you@example.com" required autocomplete="email"></label>
@@ -54,7 +56,10 @@
           </div>
         </form>
       </div>
-      <div class="welcome-photo food-photo" aria-hidden="true"></div>
+      <div class="welcome-photo sky" aria-hidden="true">
+        <div class="shader-scene"></div>
+        <div class="plate"></div>
+      </div>
     </section>
 
     <div id="workspace" hidden>
@@ -88,12 +93,13 @@
       <div class="work-grid">
         <section class="panel chat" aria-labelledby="chat-title">
           <div class="panel-head"><h2 id="chat-title"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11h18a9 9 0 0 1-18 0ZM8 21h8M8 8c2-2-2-3 0-5m4 5c2-2-2-3 0-5m4 5c2-2-2-3 0-5"/></svg>Genie</h2></div>
-          <div class="chat-intro">
+          <div class="chat-intro sky">
+            <div class="shader-scene" aria-hidden="true"></div>
             <div class="chat-intro-copy">
-              <h1>What are you craving?</h1>
-              <p>Name a dish or tell Genie your budget, dietary needs or how soon you’d like to eat.</p>
+              <h1>What are you <span>craving?</span></h1>
+              <p>Tell me your budget, a favourite dish or how soon you’d like to eat.</p>
             </div>
-            <img src="./paneer-hero.webp" alt="" width="360" height="200">
+            <div class="plate" aria-hidden="true"></div>
           </div>
           <div id="messages" role="log" aria-label="Conversation" tabindex="0"></div>
           <div id="starters" class="starters" role="group" aria-label="Suggested messages">
@@ -104,7 +110,7 @@
           </div>
           <form id="compose">
             <label class="sr-only" for="message">Message Genie</label>
-            <div class="compose-row"><input id="message" maxlength="2500" required placeholder="Try “biryani for two”"><button class="primary" id="send" aria-label="Send message"><span>Send</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></div>
+            <div class="compose-row"><input id="message" maxlength="2500" required placeholder="Message Genie…"><button class="primary" id="send" aria-label="Send message"><span>Send</span><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20V4m-7 7 7-7 7 7"/></svg></button></div>
             <div class="chat-tools" id="chat-tools" hidden>
               <label>Language <select id="chat-language"><option value="auto">Auto</option><option value="hinglish">Hinglish</option></select></label>
               <button class="quiet" id="record-voice" type="button" hidden><svg class="icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5a3 3 0 0 1 6 0v7a3 3 0 0 1-6 0ZM5 10v2a7 7 0 0 0 14 0v-2M12 19v3"/></svg><span>Speak</span></button>

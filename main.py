@@ -88,7 +88,7 @@ async def browser_protections(request, call_next):
     if request.url.path not in {"/docs", "/redoc", "/docs/oauth2-redirect"}:
         headers["Content-Security-Policy"] = (
             "default-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; "
-            "form-action 'self'; script-src 'self'; style-src 'self'; connect-src 'self'"
+            "form-action 'self'; script-src 'self'; style-src 'self' 'sha256-03H/EKQ3LJuQsQVJzaVxXiTovqZXv4fPdrGh2+TOZOc='; connect-src 'self'"
         )
     return response
 

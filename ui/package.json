@@ -1,0 +1,16 @@
+{
+  "name": "twiggy-genie-visuals",
+  "private": true,
+  "scripts": {
+    "build": "esbuild identity.jsx --bundle --minify --legal-comments=linked --outfile=../static/identity.js"
+  },
+  "dependencies": {
+    "@fontsource-variable/dm-sans": "^5.3.1",
+    "@paper-design/shaders-react": "^0.0.84",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
