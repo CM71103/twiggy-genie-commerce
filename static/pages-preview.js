@@ -23,7 +23,17 @@ function message(text, sender = 'genie') {
 function showCart() {
   const line = document.createElement('p');
   line.className = 'empty';
-  line.textContent = selection ? '1 × ' + selection.name : 'Dishes you choose will appear here.';
+  const title = document.createElement('strong');
+  title.textContent = selection ? '1 × ' + selection.name : 'Your cart is empty';
+  line.append(title);
+  if (!selection) {
+    const hint = document.createElement('span');
+    hint.textContent = 'Choose a dish in chat to start your order.';
+    line.append(hint);
+  } else {
+    line.className = 'cart-line';
+    line.append(money.format(selection.price));
+  }
   el('basket').replaceChildren(line);
   el('cart-count').textContent = selection ? '1 item' : '0 items';
   el('nav-count').textContent = selection ? '1' : '0';
@@ -59,8 +69,15 @@ function showDishes(dishes) {
     const name = document.createElement('strong');
     name.textContent = dish.name;
     const details = document.createElement('span');
-    details.textContent = money.format(dish.price) + ' · ' + dish.minutes + ' min';
-    button.append(name, details);
+    details.className = 'dish-details';
+    details.textContent = dish.minutes + ' min';
+    const price = document.createElement('b');
+    price.className = 'dish-price';
+    price.textContent = money.format(dish.price);
+    const action = document.createElement('span');
+    action.className = 'dish-action';
+    action.textContent = 'Add to cart';
+    button.append(name, details, price, action);
     button.addEventListener('click', () => selectDish(dish));
     row.append(button);
     choices.append(row);
@@ -94,8 +111,7 @@ el('meal-suggestion').dataset.prompt = 'Show me the sample menu';
 el('meal-suggestion').replaceChildren(el('chat-title').querySelector('svg').cloneNode(true), 'Sample menu');
 el('delivery-city').textContent = 'Interactive preview · Bengaluru';
 el('delivery-city').hidden = false;
-document.querySelector('.order-intro > p').classList.add('preview-note');
-document.querySelector('.order-intro > p').textContent = 'Sample menu only. No accounts or real orders.';
+el('preview-note').hidden = false;
 el('approve').textContent = 'Finish demo checkout';
 el('approve').addEventListener('click', () => {
   if (!selection) return;
@@ -116,4 +132,3 @@ el('compose').addEventListener('submit', event => {
   respond(text);
 });
 showCart();
-message('Try a suggestion below to explore the sample menu and put a dish in your demo cart.');

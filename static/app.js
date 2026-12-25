@@ -21,9 +21,6 @@ function showAccount() {
   el('workspace').hidden = !token;
   el('account-nav').hidden = !token;
   el('account').hidden = Boolean(token);
-  if (token && !el('messages').hasChildNodes()) {
-    addMessage('What sounds good today? Try a dish, a cuisine or one of these shortcuts.', 'genie');
-  }
   if (token) showDeliveryCity(token);
   else {
     currentProfile = null;
@@ -163,7 +160,11 @@ function displayCart(cart) {
   if (!items.length) {
     const empty = document.createElement('p');
     empty.className = 'empty';
-    empty.textContent = 'Dishes you choose will appear here.';
+    const title = document.createElement('strong');
+    title.textContent = 'Your cart is empty';
+    const hint = document.createElement('span');
+    hint.textContent = 'Choose a dish in chat to start your order.';
+    empty.append(title, hint);
     basket.append(empty);
   }
   for (const item of items) {
@@ -243,12 +244,17 @@ function displayOptions(items) {
     const name = document.createElement('strong');
     name.textContent = item.name;
     const details = document.createElement('span');
-    details.textContent = item.restaurant + ' · ' + money.format(item.price * item.quantity) +
-      (item.quantity > 1 ? ' for ' + item.quantity : '') + ' · ' + item.eta + ' min';
+    details.className = 'dish-details';
+    details.textContent = item.restaurant + ' · ' + item.eta + ' min';
+    const price = document.createElement('b');
+    price.className = 'dish-price';
+    price.textContent = money.format(item.price * item.quantity) +
+      (item.quantity > 1 ? ' for ' + item.quantity : '');
     const action = document.createElement('span');
+    action.className = 'dish-action';
     action.textContent = item.over_budget ? 'Review budget increase' : 'Add & review';
     choice.setAttribute('aria-label', action.textContent + ' ' + item.name + ' from ' + item.restaurant);
-    choice.append(name, details, action);
+    choice.append(name, details, price, action);
     choice.addEventListener('click', () => {
       if (busy) return;
       for (const button of list.querySelectorAll('button')) button.disabled = true;
