@@ -28,7 +28,7 @@ jobs:
         run: |
           mkdir site
           cp static/{style.css,bowl.svg,paneer-hero.webp,voice.js,pages-preview.js} site/
-          sed -E '/extras\.js/d; s|app\.js\?([^"]+)|pages-preview.js?v=\1|; s|id="account" class|id="account" hidden class|; s|id="workspace" hidden|id="workspace"|' static/index.html > site/index.html
+          sed -E '/extras\.js/d; s|app\.js\?([^"]+)|pages-preview.js?\1|; s|id="account" class|id="account" hidden class|; s|id="workspace" hidden|id="workspace"|' static/index.html > site/index.html
       - uses: actions/upload-pages-artifact@v4
         with:
           name: pages-${{ github.run_attempt }}
