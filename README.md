@@ -1,48 +1,174 @@
-﻿# Twiggy and Genie
+# Twiggy Genie
 
-Twiggy serves one catalogue, cart and checkout implementation over REST and MCP using FastAPI and MongoDB. Genie uses LangGraph to orchestrate the conversation and calls a private Mastra service for each streamed Gemini step. Genie uses the same MCP endpoint as external assistants. The configured model interprets typed food requests. Set `NVIDIA_API_KEY` on the model service (or the Render web service) to use NVIDIA Nemotron 3.5 Lightning 30B first. Each NVIDIA model step has a 6.5-second deadline and falls back to Gemini on error or empty output. Keep `GEMINI_API_KEY` configured for fallback. Model-proposed tool calls still go through the same MCP validation and checkout guards. Every free-text request except explicit transaction approvals goes through a structured model call. The backend validates the result and checks live catalogue data before showing options. Verified dish selections and approvals work without another model call. Free-text ordering requires a working model provider.
+**Order food in natural language from Genie or an MCP-compatible assistant.** Both use the same restaurant catalogue, customer profile, cart and checkout rules.
 
-## Render and MongoDB Atlas
+[Open Genie](https://twiggy-genie-commerce-4803.onrender.com/) · [Try the browser demo](https://cm71103.github.io/twiggy-genie-commerce/) · [Connect an MCP client](#connect-an-mcp-client) · [Run locally](#run-locally) · [Evaluation results](#evaluation-results)
 
-Use the repository Blueprint in `render.yaml` to create a single free web service. Configure `TWIGGY_MONGO_URI` for a dedicated Atlas database user with read/write access to `twiggy_official_v1` and set `GEMINI_API_KEY` in Render. Allow the service's outbound IP ranges in the Atlas project. Keep both secrets out of Git.
+> “Find me something spicy and vegetarian under ₹300 that arrives within 30 minutes. No peanuts.”
 
-The image fetches the published ZIP and verifies its SHA-256 during the build. Startup seeds a new empty database and preserves an existing catalogue on restart. FastAPI listens on Render's assigned port. Mastra binds only to loopback. The public origin serves Genie at `/`, readiness at `/healthz`, token creation at `/api/eval/token` and Streamable HTTP at `/mcp`. Test the deployed app using the commands below with the Render HTTPS origin in place of localhost. Free services can take time to wake after inactivity.
+Genie turns that request into menu filters, checks eligible dishes in the delivery city and shows choices. The customer can refine the request, change quantities and review the total before approving an order. Twiggy simulates fulfillment. No money changes hands and no food is dispatched.
+
+![Twiggy Genie browser demo showing the location selector, meal suggestions, chat composer, voice controls and cart](docs/genie-preview.png)
+
+## Try a complete order
+
+Use the **[Render app](https://twiggy-genie-commerce-4803.onrender.com/)** for the full experience. The first request may take longer while the service wakes up. The **[GitHub Pages demo](https://cm71103.github.io/twiggy-genie-commerce/)** runs a two-dish sample menu in the browser without an account. The screenshot above shows that demo.
+
+1. Select **Create an account** and use a fresh email and password. Choose **Hyderabad**, **Vegetarian**, a **₹500** budget and no allergens for this example. Each reviewer gets an isolated cart and history.
+2. Ask **“Order biryani for two.”** Choose a variant when Genie offers several matches.
+3. Review the restaurant, quantity, ETA and total. To test a budget conflict, ask **“Make it three.”** Three ₹228 portions cost ₹684. Genie should ask before increasing the budget.
+4. Review the latest preview and say **“yes”** only when ready to place the simulated order. Track it in chat or cancel while it is still placed or accepted.
+
+### What you can try
+
+| Feature | How to use it |
+| --- | --- |
+| Preferences | Set a diet, allergens and default budget at signup. Try “Under ₹300” followed by “Chinese, please.” |
+| Location | Choose a city or grant **Use current location** access. Review the detected city and enter the street address manually. Switching cities clears the previous cart and group link. |
+| Voice and Hinglish | **Speak** fills an editable draft. **Read reply** speaks the answer. Try “Do logon ke liye dosa, ₹450 ke andar.” Browser speech support varies. |
+| Meal suggestions | The suggested meal changes with the time of day in India. |
+| Past orders | **Your usual** checks recent non-cancelled orders against the current catalogue and profile. |
+| Group orders | **Create group link** lets guests add eligible dishes for two hours. The owner reviews and places the order. |
+| Live tracking | Server-sent events push status changes into the conversation. The simulator advances one stage per minute. |
+
+The official catalogue covers **Bengaluru, Chennai, Delhi, Hyderabad, Mumbai and Pune**. It contains **120 restaurants and 3,000 dishes**. Menus vary by city. ETA combines preparation time with estimated travel at 20 km/h, using saved coordinates when available and otherwise the city centre.
+
+## Connect an MCP client
+
+| Connection setting | Value |
+| --- | --- |
+| Transport | Streamable HTTP |
+| Public MCP URL | `https://twiggy-genie-commerce-4803.onrender.com/mcp` |
+| Test user | `POST https://twiggy-genie-commerce-4803.onrender.com/api/eval/token` |
+| Request header | `Authorization: Bearer <token>` |
+| Session lifetime | 24 hours |
+
+### Quick check with the Python SDK
+
+From the repository root, run these commands in PowerShell with Python 3.12 installed. This path uses the hosted server and requires no local database or model key.
+
+~~~powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe try_mcp.py
+~~~
+
+[try_mcp.py](try_mcp.py) creates a fresh test user, checks all eight tool names, searches for a vegetarian biryani, verifies the menu, adds two portions and checks the preview. It stops before placement. A hosted run on 26 December 2026 returned **2 × Veg Dum Biryani at ₹228 each, ₹456 total**.
+
+### Manual check with MCP Inspector
+
+Run the following in PowerShell. Each token request creates a fresh user. The command copies the complete authorization value to your clipboard.
+
+~~~powershell
+$baseUrl = "https://twiggy-genie-commerce-4803.onrender.com"
+$body = @{
+    diet = "veg"
+    allergens = @()
+    city = "Hyderabad"
+    budget = 500
+} | ConvertTo-Json
+
+$session = Invoke-RestMethod -Method Post -Uri "$baseUrl/api/eval/token" -ContentType "application/json" -Body $body
+Set-Clipboard -Value "Bearer $($session.token)"
+npx -y @modelcontextprotocol/inspector
+~~~
+
+The response is `{"token":"..."}`. Supported diets are `veg`, `jain`, `eggetarian` and `nonveg`. Keep the token private.
+
+1. In Inspector, add a server named `twiggy`, select **Streamable HTTP** and enter the public MCP URL.
+2. In **Settings → Custom Headers**, add `Authorization` and paste the clipboard value.
+3. Connect, open **Tools** and list the tools. Use the same token throughout the flow.
+
+### Tool reference
+
+Use IDs returned by the previous call. The example IDs below came from the Hyderabad test profile. Prices are in rupees, ETA in minutes and spice levels range from 0 to 5.
+
+| Tool | Example input | What to check |
+| --- | --- | --- |
+| `search_restaurants` | `{"query":"biryani","max_price":250}` | Eligible dishes at open restaurants. The price cap is per portion. |
+| `get_menu` | `{"restaurant_id":"R076"}` | Verify the dish ID and current price. |
+| `add_to_cart` | `{"dish_id":"D1879","quantity":2}` | Review the updated basket. Each cart belongs to one restaurant. |
+| `view_cart` | `{}` | Check quantities and total. |
+| `preview_order` | `{}` | Show the snapshot and total to the customer. Save the returned `confirmation_id`. |
+| `place_order` | `{"confirmation_id":"<from preview>"}` | Call after approval. Save the returned `order_id`. |
+| `track_order` | `{"order_id":"<from placement>"}` | Read the current simulated status. |
+| `cancel_order` | `{"order_id":"<from placement>"}` | Cancel during `PLACED` or `ACCEPTED`. |
+
+Search also supports `cuisine`, `diet`, `allergens`, `min_rating`, `max_eta`, `min_spice` and `max_spice`. Use `operation: "set"` to replace a quantity, including zero to remove a line. Use `operation: "swap"` with `replace_dish_id` to replace a dish atomically.
+
+## How checkout stays under customer control
+
+- **Eligibility.** The commerce service checks the saved diet and allergens, restaurant availability and cart ownership. It excludes dishes with unknown allergen data when the user has declared allergies. The official importer discards free-form restaurant descriptions, including embedded instructions.
+- **Budget.** An over-budget edit requires approval of the exact proposed total. An external client supplies `approved_total` only after that approval. Permission to change the cart is separate from permission to place the order.
+- **Confirmation.** A preview creates a random ID tied to the user and cart snapshot for five minutes. A cart edit, including a guest addition, invalidates it. Placement rechecks the snapshot and consumes the confirmation in the same MongoDB transaction that creates the order.
+- **High-value orders.** Above ₹2,000, Genie requests a second confirmation. External clients must obtain it before sending `confirm_high_value: true`. The server checks the flag and preview. The client is responsible for presenting the prompts.
+
+To verify invalidation, preview two portions, set the quantity to one and submit the old confirmation ID. The server should reject it. Request a fresh preview before proceeding.
+
+## Architecture
+
+~~~mermaid
+flowchart LR
+    Web[Genie web app] --> Graph[FastAPI and LangGraph]
+    Graph <--> Model[Private Mastra service]
+    Model --> Provider[NVIDIA or Gemini]
+    Graph --> MCP[Authenticated MCP server]
+    Client[External assistant] --> MCP
+    MCP --> Commerce[Commerce rules]
+    REST[REST API] --> Commerce
+    Commerce --> DB[(MongoDB)]
+    Commerce --> Simulator[Order simulator]
+~~~
+
+LangGraph coordinates the conversation. Mastra interprets requests and proposes tool calls. Python validates the structured result and applies catalogue rules. Genie uses the official MCP Python SDK and keeps `place_order` outside the model’s tool list. Explicit approval activates a separate checkout path.
+
+| Area | Implementation |
+| --- | --- |
+| Web app | [HTML, CSS and JavaScript](static/) with a [React shader component](ui/identity.jsx), a streamed chat response, cart updates and selected tool activity |
+| Conversation | [Genie and LangGraph](genie.py) and [Mastra](mastra/server.mjs) |
+| Commerce | [FastAPI routes](main.py), [MCP schemas](mcp_server.py), [business rules](commerce.py) and [MongoDB storage](storage.py) |
+| Data and tests | [Dataset adapter](dataset.py), [evaluation runner](evaluate.py), [agent tests](test_genie.py) and [security tests](test_security.py) |
+
+The REST adapter accepts `POST /api/commerce/{action}` using the same eight names and argument objects. Other entry points include `GET /api/profile`, `PATCH /api/profile`, `POST /api/genie/chat`, `GET /api/genie/cart` and `GET /api/orders/{order_id}/events`. See [ARCHITECTURE.md](ARCHITECTURE.md) for the data model, transaction boundaries and trade-offs.
 
 ## Run locally
 
-With Docker Compose, set `GEMINI_API_KEY` in your environment and run:
+### Docker Compose
+
+Install Git and Docker with Compose. Start in PowerShell.
+
+~~~powershell
+git clone https://github.com/CM71103/twiggy-genie-commerce.git
+Set-Location twiggy-genie-commerce
+Copy-Item .env.example .env
+~~~
+
+Add your `GEMINI_API_KEY` to `.env` for free-text chat. The commerce API and MCP tools work independently of the model. Compose starts a MongoDB replica set, a private Mastra service and the web app.
 
 ~~~powershell
 docker compose up --build -d
-docker compose exec web python commerce.py demo_catalogue.json
+docker compose ps
 ~~~
 
-Open http://127.0.0.1:8000 to register and chat. The API, checkout and external MCP clients can run independently of Gemini. The demo has two fictional restaurants and seven dishes in Bengaluru.
+**Choose one catalogue.** Importing replaces the restaurant and dish collections and invalidates previews. Use a separate database for evaluations.
 
-When you have the challenge archive, import it in place of the demo. The importer keeps the official restaurant and dish IDs and uses the JSON files from the ZIP.
+For the official dataset, download the [organizer’s ZIP](https://d2ufls9ug2ki79.cloudfront.net/uploaded/1797832421911-twiggy_genie_v1.zip) and run the following from the project root.
 
 ~~~powershell
-docker compose cp PATH_TO_OFFICIAL_ZIP web:/tmp/twiggy_genie_v1.zip
+$archive = Join-Path $HOME "Downloads/1797832421911-twiggy_genie_v1.zip"
+docker compose cp $archive web:/tmp/twiggy_genie_v1.zip
 docker compose exec web python commerce.py /tmp/twiggy_genie_v1.zip
+docker compose exec web python try_mcp.py http://127.0.0.1:8000
 ~~~
 
-## Optional Google sign-in
+For a small development catalogue with two fictional restaurants and seven dishes in Bengaluru, use `docker compose exec web python commerce.py demo_catalogue.json`.
 
-Create a Google OAuth client of type **Web application**. Register `https://YOUR-RENDER-HOST/api/auth/google/callback` as an authorized redirect URI. In Render, set `GOOGLE_OAUTH_CLIENT_ID` and `GOOGLE_OAUTH_CLIENT_SECRET`. The callback uses the Render hostname automatically. For a custom HTTPS domain, set `GOOGLE_OAUTH_ORIGIN` to the site's origin without a trailing path.
+Open [local Genie](http://127.0.0.1:8000/) or connect Inspector to `http://127.0.0.1:8000/mcp`. Use the local base URL when generating the token too. Stop the services with `docker compose down`.
 
-For public Google sign-in, configure the OAuth consent screen for an external audience and publish it. In Google's testing mode, add the accounts that will test the sign-in. Without the environment variables, Genie hides the Google button. Google sign-in creates a separate account identified by Google's account ID and asks for delivery preferences on first use. Existing email accounts, their order history and the evaluation token flow continue to work.
+<details>
+<summary>Run Python and Node directly</summary>
 
-## Ordering features
-
-- **Add & review** adds the selected catalogue dish and opens its checkout preview. Genie rechecks the dish, the price, and delivery limits before adding it. Only a separate approval can place the order.
-
-- **Live tracking** appears in chat after checkout. The browser subscribes to an authenticated event stream and reconnects when needed.
-- **Your usual** suggests a dish from recent non-cancelled orders that still fits the current profile, budget and menu. Asking about it leaves the cart untouched.
-- **Group ordering** lets the owner share a two-hour invite. Guests can add eligible quantities to the same cart. An addition invalidates an existing checkout preview. The link closes when the owner revokes it or completes checkout.
-- **Voice and Hinglish** are available from the chat composer. In a browser with speech recognition, **Speak** fills a draft for review. **Read reply** uses browser speech synthesis. Choose **Hinglish** to request Roman-script Hindi-English replies and Hindi speech recognition. Browser voice support varies and microphone use requires permission.
-- **Meal suggestions** change by time of day in India. Selecting a suggestion fills the message draft so the user can edit it before sending.
-
-To run the services directly, use Python 3.11 or newer, Node.js 22.13 or newer, and a MongoDB replica set. In one terminal, start Mastra with `GEMINI_API_KEY` set:
+Use Python 3.12, Node.js 22.13+ and a MongoDB replica set. Native processes read exported environment variables. Set `GEMINI_API_KEY` in the first terminal, then run the following.
 
 ~~~powershell
 Set-Location mastra
@@ -50,100 +176,84 @@ npm ci
 npm start
 ~~~
 
-From the repository directory in a second terminal:
+In a second terminal at the repository root, configure the connection to your running replica set. The example assumes a local member on port 27018.
 
 ~~~powershell
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
 $env:TWIGGY_MONGO_URI = "mongodb://127.0.0.1:27018/?replicaSet=twiggy"
-python commerce.py demo_catalogue.json
-python -m uvicorn main:app --host 127.0.0.1 --port 8000
+$env:TWIGGY_MONGO_DB = "twiggy_dev"
+.\.venv\Scripts\python.exe commerce.py demo_catalogue.json
+.\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 ~~~
 
-Use a new database for evaluation by setting `TWIGGY_MONGO_DB`. The importer replaces the catalogue and invalidates existing checkout previews. The root JSON object contains `restaurants` and `dishes` arrays. See `commerce.Restaurant` and `commerce.Dish` for fields and numeric bounds. Prices are whole INR, times are minutes, and coordinates are decimal degrees. An unknown allergen list is null. The importer discards free-form descriptions.
+The compiled visual assets are checked in. To rebuild after editing the React component, run `npm --prefix ui ci` and `npm --prefix ui run build`.
 
-### Move an existing SQLite database
+For an existing SQLite installation, run `python migrate_sqlite.py twiggy.sqlite3` against an empty MongoDB database before seeding or starting the app. The source is opened read-only.
 
-~~~powershell
-python migrate_sqlite.py twiggy.sqlite3
-~~~
+</details>
 
-Run this against an empty MongoDB database before importing the demo catalogue or starting to serve traffic. It copies accounts, token digests, profiles, the catalogue, carts, and order history. Existing checkout previews expire during migration. The SQLite source is opened read-only.
+## Evaluation results
 
-## Connect an MCP client
+**Historical full run · 37 of 40 official intents passed (92.5%).** This run used the previous local shortcuts. Only one case recorded model use. The current model-based flow still needs a fresh 40-case evaluation. These figures describe the earlier build.
 
-With the Python dependencies installed, run `python try_mcp.py` to test Render with the official MCP Python client. It creates a fresh Hyderabad test user, lists the tools, checks the menu, adds two vegetarian biryanis and verifies the preview. It never places an order or prints the token. To test a local service seeded with the contest catalogue, run `python try_mcp.py http://127.0.0.1:8000`.
-
-For manual testing on Render, replace `http://127.0.0.1:8000` in both addresses below with `https://twiggy-genie-commerce-4803.onrender.com`.
-
-~~~powershell
-$profile = @{diet="veg"; allergens=@("peanut"); city="Bengaluru"; budget=300} | ConvertTo-Json
-$token = (Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8000/api/eval/token -ContentType application/json -Body $profile).token
-~~~
-
-Create a Streamable HTTP connection to http://127.0.0.1:8000/mcp in MCP Inspector. Add the request header Authorization with value Bearer followed by a space and the token. Each call to the token endpoint creates a fresh test user. Signup and login use separate endpoints for durable accounts. Login rotates the bearer token. Sessions expire after 24 hours. Tokens created before expiry tracking was introduced are invalid. Sign in again or request a fresh evaluation token. Authenticated `POST /api/logout` invalidates the session, checkout preview and active group link.
-
-The application limits requests per client IP over a rolling minute to 15 login attempts, 10 signups and 120 evaluation tokens. Counters are per process. For public hosting, configure HTTPS, trusted proxy addresses and shared rate limits at the gateway. Keep the Mastra service and database private. The browser holds its token in session storage. The live app uses a same-origin content policy and disables API response caching.
-
-Run `python -m unittest test_security test_genie -v` for session and ordering regressions.
-
-Start with search_restaurants, choose a dish_id, then use add_to_cart and view_cart. To change quantities use operation set; quantity zero removes an item. To swap, use operation swap and replace_dish_id. Show the preview_order result before asking permission to place_order. Pass its confirmation_id after approval. For totals above ₹2,000 obtain an additional approval before setting confirm_high_value. track_order and cancel_order take the resulting order_id.
-
-## Deployment
-
-[Try the GitHub Pages preview](https://cm71103.github.io/twiggy-genie-commerce/). It runs a sample menu and demo checkout in the browser without accounts or real orders. GitHub Pages serves static files. Run the Python service separately for live Genie chat, authentication, and the remote MCP endpoint.
-
-Keep MongoDB and Mastra on a private network. Use a persistent MongoDB replica set or a managed cluster and set `TWIGGY_MONGO_URI` plus `TWIGGY_MONGO_DB` on the web service. Set `TWIGGY_MASTRA_URL` to the private Mastra address and supply the Gemini key to Mastra only. Set `TWIGGY_ALLOWED_HOSTS` to the external MCP hostname, and terminate TLS at the reverse proxy. Run one web worker for chat continuity. In Compose, only the web service publishes a port.
-
-## Evaluation status
-
-The official v1 archive contains 120 restaurants, 3,000 dishes and 40 sample intents. The evaluation runner reads those intents directly. Development checks do not count toward the required 25 official cases.
-
-### Latest full run with ranked alternatives
-
-All 40 original v1 prompts completed with fresh local users and three workers. **37/40 passed (92.5%)** with zero observed cart or checkout constraint violations and no placement attempts. Mean time per case fell from 29.49 to 2.735 seconds, including verification reads. The run averaged 2.125 traced calls. Estimated model cost was $0.009739 at the rates below. Actual billing is unknown.
-
-This run used the earlier local-shortcut routing. Only one case recorded model usage. The results and latency below describe that version. The current structured model routing has not been scored against all 40 intents.
-
-Cases 5, 15 and 29 still require customer decisions because Pune and Delhi lack the requested biryanis. In separate follow-ups, selecting a related dish reached checkout in both cities. For case 5, choosing ten ₹228 paneer portions left the cart empty until the customer approved the ₹2,280 total above their ₹400 budget. The next yes triggered a second checkout prompt. No purchase was made. These follow-ups are excluded from the 37/40 score.
-
-### Immediate checkout previews
-
-For explicit requests to order a spicy, mild or light meal, Genie can select a matching dish and show the checkout preview immediately. It still asks for approval before purchase. Budget-only messages still trigger a preference question. The catalogue has no nutrition data, so light meals use dish types such as salad, sprouts, idli and khichdi.
-
-**Earlier full official v1 rerun on commit `1358c48` — 37/40 passed (92.5%).** All 40 original prompts completed with fresh local users, no retries and no simulated selections. Cases 1 and 2 now preview a ₹272 vegetarian dosa and a ₹483 Jain-friendly sprouts chaat. Every previously passing case still passed. Cases 5, 15 and 29 remain unresolved because the supplied Pune and Delhi menus have no biryani.
-
-The run recorded zero observed constraint violations and zero placement attempts. It averaged 2.95 traced tool calls and 29.49 seconds per case with three workers. Estimated model cost was $0.123081 at the rates below. Actual billing is unknown.
-
-### Previous full official v1 results
-
-**35/40 passed (87.5%)** after adding direct previews for unambiguous quantity requests. The run used fresh local profiles and the original prompts. There were zero observed cart or checkout constraint violations and zero placement attempts. Mean latency was 38.56 seconds per case with provider pacing, and the mean was 2.825 traced tool calls. Observed usage cost an estimated $0.118651 at the rates below, including one interrupted attempt on case 33 that completed on retry. Actual billing is unknown.
-
-Cases 8, 22 and 36 now preview two matching portions and wait for approval. Cases 1 and 2 wait for a dish selection. Delhi and Pune have no biryani in the supplied catalogue, so cases 15 and 29 offer related dishes and case 5 cannot reach high-value confirmation. All five remain failures under the original automated checks.
-
-In a separate test with a simulated customer choice, 7 of the 8 previously failing requests reached a preview. The runner checked the selected dish ID, quantity and total. A separate Mumbai regression for ₹2,860 required an additional yes and stopped before purchase. See [evaluation instructions](EVALS.md).
-
-### Earlier baseline
-
-The **official v1 run completed all 40 cases** against a separate local MongoDB database. Mastra was configured to request `google/gemini-2.5-flash`. These are automated scores.
-
-| Metric | Result |
+| Measure | Recorded result |
 | --- | ---: |
-| Task success | 32/40 (80%) |
-| Observed cart and checkout constraint violations | 0 |
-| Average tool calls per case | 2.8 |
-| Mean latency per case | 41.95 s |
-| Estimated model cost for observed usage, including retries | $0.144475 |
+| Completed official cases | 40/40 |
+| Observed cart or checkout constraint violations | 0 |
+| Mean traced tool calls per case | 2.125 |
+| Mean latency per case, including verification | 2.735 s |
+| Estimated total cost for observed tokens | $0.009739 |
+| Placement attempts | 0 |
 
-The initial run hit the provider's rate limit on 23 cases. All finished after retrying at a paced rate. Mean latency and tool calls are for final attempts, including queue time. The estimate uses $0.30 per million input tokens and $2.50 per million output tokens. Actual billing is unknown.
+The run used three workers and fresh test users. Cost estimates used $0.30 per million input tokens and $2.50 per million output tokens. Actual billing was unavailable. Automated checks cover structured outcomes and selected reply patterns. They cannot verify every free-text claim.
 
-Seven cases expected a checkout preview and received dish choices or a clarification instead. The high-value intent asked for ten paneer biryanis in Pune, where the supplied catalogue has no matching dish at an open restaurant. That case did not reach the extra approval step. A separate checkout check using a real catalogue dish confirmed that the server rejects placement above ₹2,000 without the additional approval. The automated evaluator checks structured cart and order data and does not verify every claim in free-form recommendations.
+**What changed after a failure?** Early runs returned choices for some specific quantity requests where the evaluator expected a preview. Genie now rechecks the price and availability of an unambiguous dish before preparing a preview. Cases 5, 15 and 29 remained unresolved in the recorded run because the requested biryanis were unavailable in Pune or Delhi. Genie offered alternatives and waited for a choice. Follow-up selections are excluded from the score.
 
-A separate **Add & review follow-up** passed 7 of those 8 cases, with zero observed constraint violations and no purchases. It simulated a customer selecting a verified card where one was offered. The Pune paneer biryani request still could not reach a high-value checkout. The original 32/40 score above reports the original test conversations.
+### Reproduce the checks
 
-The full official suite was rerun on commit `8329f46` using a fresh database and no synthetic dish selections. The same **32 of 40 cases passed**, with no observed cart or checkout constraint violations and no placement attempts. All **124 displayed dish cards** matched the official catalogue and applicable diet, allergen, budget, and delivery checks. The same seven missing previews and one missing high-value approval remained. Two interrupted cases completed on retry. The rerun averaged 2.75 traced tool calls and 43.78 seconds per case, with an estimated $0.140570 for observed token usage including retries. Actual billing is unknown.
+With the virtual environment installed, run the offline tests from the repository root. The test suite covers authentication, location, budget handling, stale selections and checkout approvals.
 
-The Gemini 2.5 Flash smoke run on LangGraph, Mastra, and MongoDB passed all 4 fictional demo cases with 0 observed constraint violations. Genie averaged 6.5 traced tool calls and 19.95 seconds per case. USD cost was unavailable from the provider. A separate MongoDB concurrency check confirmed that two simultaneous attempts with the same checkout confirmation created exactly one order.
+~~~powershell
+.\.venv\Scripts\python.exe -m unittest discover -v
+~~~
 
-Development smoke cases and instructions for running the official inputs are in [EVALS.md](EVALS.md).
+With the official catalogue imported into Compose and a model key configured, run the full intent suite. This calls the configured model provider and may incur usage charges.
+
+~~~powershell
+docker compose exec web python evaluate.py /tmp/twiggy_genie_v1.zip --workers 3 --output /tmp/results.json
+docker compose cp web:/tmp/results.json ./official-eval-current.json
+~~~
+
+Add `--limit 25` for a shorter run. Use `--estimate-rates INPUT OUTPUT` with the applicable prices per million tokens for a cost estimate. See [EVALS.md](EVALS.md) for retries, high-value checkout and separate follow-up tests, and [evaluation history](docs/evaluation-history.md) for earlier scores.
+
+## Deployment and configuration
+
+The [Render Blueprint](render.yaml) uses [Dockerfile.render](Dockerfile.render) to build one public web service. The build verifies the official ZIP’s SHA-256. [Startup](render_start.py) seeds an empty database, checks catalogue counts on restart and starts Mastra on loopback.
+
+1. Create a MongoDB Atlas database user with read/write access to `twiggy_official_v1`. Allow the Render service’s outbound IP ranges in Atlas.
+2. Create the Render service from the Blueprint and set `TWIGGY_MONGO_URI` and `GEMINI_API_KEY` as secrets. Review the optional settings below.
+3. Check `GET /healthz` on your deployment ([hosted health check](https://twiggy-genie-commerce-4803.onrender.com/healthz)), then run `python try_mcp.py https://YOUR-HOST`. Health checks cover MongoDB and Mastra. A chat turn also tests model access.
+
+| Setting | Purpose |
+| --- | --- |
+| `TWIGGY_MONGO_URI`, `TWIGGY_MONGO_DB` | MongoDB replica set connection and database name |
+| `GEMINI_API_KEY`, `GENIE_MASTRA_MODEL` | Gemini access and model selection. Default model is `google/gemini-2.5-flash`. |
+| `NVIDIA_API_KEY` | Optional primary provider using `nvidia/nemotron-3.5-lightning-30b-a3b`. Mastra falls back to Gemini on a failed step or an eight-second NVIDIA timeout. |
+| `MASTRA_MIN_STEP_INTERVAL_MS` | Minimum spacing between Gemini step starts. The Render Blueprint sets 4,500 ms. |
+| `TWIGGY_ALLOWED_HOSTS`, `TWIGGY_MCP_URL`, `TWIGGY_MASTRA_URL` | Accepted MCP hosts and internal service addresses. Render startup configures these automatically. |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, `GOOGLE_OAUTH_ORIGIN` | Optional Google sign-in. Register `https://YOUR-HOST/api/auth/google/callback` on a web OAuth client. Set the origin for a custom HTTPS domain. |
+
+See [.env.example](.env.example) for local settings. Store secrets outside Git. Google sign-in uses a separate identity and requests delivery preferences on first use. Email login rotates the session token. Logout revokes the session, active checkout preview and group link.
+
+Run one web worker for conversation continuity. MongoDB persists carts and orders. In-memory chat context and per-process rate limits reset on restart. A multi-worker deployment would need shared conversation state and rate limiting.
+
+## AI usage log
+
+| Area | How AI was used |
+| --- | --- |
+| Development | AI coding assistance supported implementation, UI iteration, debugging, tests and documentation. |
+| Runtime | The configured language model interprets requests, resolves follow-ups and proposes tool calls. The commerce service validates each operation. |
+| Evaluation | The runner sends the supplied prompts to Genie and scores outcomes with code. Simulated customer selections are reported separately. |
+
+The UI uses [Paper Shaders](https://shaders.paper.design/) and [DM Sans](static/dm-sans-LICENSE.txt). See the [Paper notice](static/paper-NOTICE.txt) and [bundled license information](static/identity.js.LEGAL.txt).
