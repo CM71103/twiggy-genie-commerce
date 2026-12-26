@@ -22,6 +22,7 @@ const lightning = process.env.NVIDIA_API_KEY ? new Agent({
   model: createOpenAICompatible({
     name: 'nvidia',
     baseURL: 'https://integrate.api.nvidia.com/v1',
+    includeUsage: true,
     apiKey: process.env.NVIDIA_API_KEY,
   }).chatModel('nvidia/nemotron-3.5-lightning-30b-a3b'),
 }) : null;

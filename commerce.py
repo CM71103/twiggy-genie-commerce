@@ -199,6 +199,8 @@ def edit(a,cart,p,dishes,local):
     key=a["dish_id"]
     quantity=a.get("quantity",1)
     op=a.get("operation","add")
+    if "expected_quantity" in a and quantities.get(key, 0) != a["expected_quantity"]:
+        raise ValueError("Cart changed. Review the latest quantity before editing.")
     if type(quantity) is not int or quantity<0 or quantity>999 or op not in ("add","set","swap") or (not quantity and op!="set"):
         raise ValueError("Invalid cart operation or quantity")
     if op=="swap":

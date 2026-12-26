@@ -98,6 +98,20 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .cart-line:last-child { border-bottom: 0; }
 .cart-line > div { overflow-wrap: anywhere; }
 .cart-line small { display: block; color: var(--muted); }
+.cart-controls { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.cart-controls button {
+  min-width: 36px;
+  min-height: 36px;
+  padding: 4px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  font-size: 18px;
+}
+.cart-controls button:last-child { font-size: 13px; color: var(--muted); }
+.cart-controls button:hover { background: #f7eee3; }
+#basket[inert] .cart-controls { opacity: .55; }
 .cart-line strong { flex-shrink: 0; font-weight: 600; }
 .cart-total { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 0 24px; border-top: 1px dashed #a8afa1; padding: 12px 0 16px; }
 .cart-total strong { font: 500 32px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: -.035em; }

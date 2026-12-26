@@ -192,6 +192,23 @@ function displayCart(cart) {
     const quantity = document.createElement('small');
     quantity.textContent = item.quantity + ' × ' + money.format(item.price);
     description.append(quantity);
+    const controls = document.createElement('div');
+    controls.className = 'cart-controls';
+    for (const [label, change, action] of [['−', -1, 'Decrease'], ['+', 1, 'Increase'], ['Remove', 'remove', 'Remove']]) {
+      if (change === -1 && item.quantity === 1) continue;
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.setAttribute('aria-label', action + ' ' + item.name);
+      button.addEventListener('click', () => {
+        const message = change === 'remove' ? 'Remove ' + item.name : item.name + ' × ' + (item.quantity + change);
+        sendMessage(message, undefined, {cart_edit: {
+          dish_id: item.dish_id, expected_quantity: item.quantity, change, price: item.price
+        }});
+      });
+      controls.append(button);
+    }
+    description.append(controls);
     const subtotal = document.createElement('strong');
     subtotal.textContent = money.format(item.quantity * item.price);
     line.append(description, subtotal);
@@ -352,7 +369,7 @@ el('compose').addEventListener('submit', event => {
   sendMessage(el('message').value.trim());
 });
 el('approve').addEventListener('click', () => sendMessage('Yes'));
-el('review-order').addEventListener('click', () => sendMessage('Preview my cart'));
+el('review-order').addEventListener('click', () => sendMessage('Preview my cart', undefined, {review_cart: true}));
 el('change-location').addEventListener('click', () => setLocationPanel(el('location-panel').hidden));
 el('close-location').addEventListener('click', () => setLocationPanel(false));
 el('location-form').addEventListener('submit', event => {
@@ -396,9 +413,10 @@ el('quick-location').addEventListener('click', () => {
 });
 enableLocation(el('quick-location'), el('location-status'), previewGPS);
 
-async function sendMessage(message, dishId) {
+async function sendMessage(message, dishId, control = {}) {
   if (!message || busy || !token) return;
   busy = true;
+  el('basket').inert = true;
   const input = el('message');
   if (message === input.value.trim()) input.value = '';
   for (const button of el('messages').querySelectorAll('.dish-options button')) button.disabled = true;
@@ -454,7 +472,7 @@ async function sendMessage(message, dishId) {
   try {
     const response = await fetch('/api/genie/chat', {
       method: 'POST', headers: {Authorization: 'Bearer ' + token, 'Content-Type': 'application/json'},
-      body: JSON.stringify({message, language: el('chat-language').value, select_dish: dishId})
+      body: JSON.stringify({message, language: el('chat-language').value, select_dish: dishId, ...control})
     });
     if (response.status === 401 || response.status === 403) {
       expireSession();
@@ -468,6 +486,7 @@ async function sendMessage(message, dishId) {
   } finally {
     pending.remove();
     busy = false;
+    el('basket').inert = false;
     input.readOnly = false;
     el('send').disabled = false;
     el('send').removeAttribute('aria-busy');

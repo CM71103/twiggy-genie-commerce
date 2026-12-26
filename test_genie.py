@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import genie
+import commerce
 
 
 def dish(name, key, price=140, rating=4.2):
@@ -52,6 +53,36 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(genie, "model", fake_model):
             events = [json.loads(e) async for e in genie.run(self.session, self.state, message)]
         return {e["type"]: e["data"] for e in events}
+
+    async def test_cart_controls_preview_without_placement(self):
+        self.state.pending = {"id": "old", "high": False}
+        self.state.budget = 300
+        turn = genie.Turn(message="Increase", cart_edit={
+            "dish_id": "b", "expected_quantity": 1, "change": 1, "price": 140})
+        events = [json.loads(e) async for e in genie.cart_control(self.session, self.state, turn)]
+        self.assertEqual([name for name, _ in self.calls], ["add_to_cart", "preview_order"])
+        self.assertEqual(self.calls[0][1]["budget"], 300)
+        self.assertEqual(self.calls[0][1]["expected_quantity"], 1)
+        self.assertEqual(self.cart["total"], 280)
+        self.assertEqual(events[-1]["type"], "checkout")
+        self.assertEqual(self.state.pending["id"], "preview")
+
+    async def test_rejected_control_clears_pending(self):
+        self.state.pending = {"id": "old", "high": False}
+        turn = genie.Turn(message="Increase", cart_edit={
+            "dish_id": "b", "expected_quantity": 2, "change": 1, "price": 140})
+        with patch.object(genie, "invoke", return_value=({"message": "above the 300 rupee budget"}, True)) as call:
+            events = [json.loads(e) async for e in genie.cart_control(self.session, self.state, turn)]
+        call.assert_awaited_once()
+        self.assertIsNone(self.state.pending)
+        self.assertIn("budget", events[-1]["data"])
+
+    def test_stale_group_quantity_cannot_overwrite_guest_edit(self):
+        cart = {"quantities": {"b": 3}, "budget": 500}
+        with self.assertRaisesRegex(ValueError, "Cart changed"):
+            commerce.edit({"dish_id": "b", "expected_quantity": 1, "quantity": 0,
+                           "operation": "set"}, cart, {}, {}, {})
+        self.assertEqual(cart["quantities"], {"b": 3})
 
     async def test_typed_shortcut_uses_model_and_only_browses(self):
         self.menu = [dish("Spicy Paneer", "p")]

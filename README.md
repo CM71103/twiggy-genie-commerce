@@ -195,20 +195,30 @@ For an existing SQLite installation, run `python migrate_sqlite.py twiggy.sqlite
 
 ## Evaluation results
 
-**Historical full run · 37 of 40 official intents passed (92.5%).** This run used the previous local shortcuts. Only one case recorded model use. The current model-based flow still needs a fresh 40-case evaluation. These figures describe the earlier build.
+**26 December 2026 · 35 of 40 official intents passed (87.5%).** This local run used the contest ZIP, a separate MongoDB replica set, FastAPI, the MCP server and live NVIDIA inference with Gemini fallback. It measures original prompts without simulated follow-up selections. The older 37/40 result used different routing.
 
 | Measure | Recorded result |
 | --- | ---: |
 | Completed official cases | 40/40 |
 | Observed cart or checkout constraint violations | 0 |
-| Mean traced tool calls per case | 2.125 |
-| Mean latency per case, including verification | 2.735 s |
-| Estimated total cost for observed tokens | $0.009739 |
+| Mean traced tool calls per case | 2.225 |
+| Mean latency per case, including verification | 10.806 s |
+| Estimated total cost for observed tokens | $0.053335 |
 | Placement attempts | 0 |
 
 The run used three workers and fresh test users. Cost estimates used $0.30 per million input tokens and $2.50 per million output tokens. Actual billing was unavailable. Automated checks cover structured outcomes and selected reply patterns. They cannot verify every free-text claim.
 
-**What changed after a failure?** Early runs returned choices for some specific quantity requests where the evaluator expected a preview. Genie now rechecks the price and availability of an unambiguous dish before preparing a preview. Cases 5, 15 and 29 remained unresolved in the recorded run because the requested biryanis were unavailable in Pune or Delhi. Genie offered alternatives and waited for a choice. Follow-up selections are excluded from the score.
+**What changed after a failure?** The first model-based run passed 34/40 in 9.128 seconds per case. Case 22 returned choices for a named recipe with a portion count. We clarified the model instructions for orders without a verb and enabled streaming token reporting. Case 22 passed on rerun. Model responses and latency vary.
+
+**Five misses remain.** Cases 1 and 2 showed eligible choices when the evaluator expected a checkout preview. Cases 5, 15 and 29 had no matching eligible biryani in Pune or Delhi. Genie asked the customer to choose an alternative. Case 5 therefore never reached the second confirmation. No placements were attempted in the official run.
+
+**Separate hosted checks.** An independent NVIDIA tool-calling client selected two vegetarian biryanis and stopped at the ₹456 preview on Render. [check_mcp.py](check_mcp.py) passed 15 additional contract checks on the hosted simulator, including diet, allergy, cart isolation, stale previews and the high-value confirmation guard. These are project tests, separate from the organisers' hidden tests.
+
+~~~powershell
+.\.venv\Scripts\python.exe check_mcp.py https://twiggy-genie-commerce-4803.onrender.com
+~~~
+
+This script creates two fresh users and attempts two placements that should be rejected. Run it only against a simulated checkout. In the full web app, quantity buttons, **Remove** and **Review order** use MCP directly. A new preview still requires the customer's approval.
 
 ### Reproduce the checks
 

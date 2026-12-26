@@ -4,9 +4,50 @@ The browser sends authenticated chat turns to FastAPI. Genie opens an official M
 
 ## Identity and persistence
 
+```mermaid
+flowchart LR
+    Browser -->|Authenticated chat| Genie[FastAPI + LangGraph]
+    Genie -->|Messages and tool schemas| Mastra
+    Mastra -->|Primary| NVIDIA
+    Mastra -->|Fallback| Gemini
+    Genie -->|User bearer| MCP
+    Client[External assistant] -->|Streamable HTTP| MCP
+    MCP --> Commerce
+    REST --> Commerce
+    Commerce --> MongoDB
+    MongoDB -->|Order snapshot| Tracking[Status simulator]
+    Tracking -->|SSE| Browser
+```
+
+The `users` document holds the profile, cart, active preview and optional group invite. Each `purchases` document references its owner by `uid` and stores the checkout snapshot. Dishes reference restaurants by `restaurant_id`. An order retains the price and quantity at checkout even after a catalogue refresh.
+
 MongoDB stores user profiles, token digests, password verifiers, the catalogue, and immutable order snapshots. The cart and active preview live on the user's MongoDB document so competing edits and checkout attempts write to the same document. Password verifiers use scrypt with individual random salts. Each order read and cancellation includes the authenticated user ID in the lookup. Chat context is process-local and resets on restart. Run one worker for conversational continuity.
 
 ## Checkout
+
+```mermaid
+sequenceDiagram
+    actor Customer
+    participant Genie
+    participant MCP
+    participant MongoDB
+    Customer->>Genie: Edit a quantity
+    Genie->>MCP: add_to_cart with expected quantity
+    MCP->>MongoDB: Check constraints, save cart, invalidate previous preview
+    Genie->>MCP: preview_order
+    MCP-->>Genie: Total, confirmation ID, expiry, high-value flag
+    Genie-->>Customer: Show cart and ask for confirmation
+    Customer->>Genie: Yes
+    opt Total above ₹2,000
+        Genie-->>Customer: Ask again
+        Customer->>Genie: Yes
+    end
+    Genie->>MCP: place_order with confirmation ID
+    MCP->>MongoDB: Revalidate and consume preview in one transaction
+    MCP-->>Genie: Order ID and status
+```
+
+Cart controls bypass model inference. A quantity button sends the count and price the customer saw. The transaction rejects a stale count so a guest's edit cannot be overwritten by an old click. A successful edit of a nonempty cart generates a new preview. An empty cart has no approval button.
 
 The service checks dietary eligibility and declared allergens at mutation and checkout. Search applies constraints at dish level. An edit that exceeds the active cart budget needs approval for the exact proposed total. Genie distinguishes permission to change the cart from permission to buy. External clients are responsible for actually presenting confirmation prompts to their users.
 

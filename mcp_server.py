@@ -106,7 +106,7 @@ async def add_to_cart(dish_id: str, quantity: int = 1,
                       replace_dish_id: str | None = None, budget: float | None = None,
                       approved_total: float | None = None, diet: str | None = None,
                       allergens: list[str] | None = None, max_eta: int | None = None,
-                      max_unit_price: float | None = None) -> Cart:
+                      max_unit_price: float | None = None, expected_quantity: int | None = None) -> Cart:
     """Edit cart. Supply approved_total only after user approves that exact over-budget total."""
     return await invoke("add_to_cart", locals(), Cart)
 

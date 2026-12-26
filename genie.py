@@ -76,10 +76,14 @@ immediately preceding clarification if answering it); do not copy filters from e
 Always extract allergies and exclusions. Omit absent fields entirely.
 Default quantity to 1 for new searches; only keep prior quantity when modifying, swapping, or replacing
 the previous dish/cart.
-Use action browse for general requests, dish families, categories (desserts, snacks, fast food,
-healthy), recommendations and preferences. Never pick a variant.
-Use order only for explicit requests for a specific named dish. Use delegate only when
-the customer explicitly asks you to choose a meal for them. Use meal=true for meals like dinner.
+Decide whether the customer is asking to see choices or requesting a meal:
+- browse for suggestions, lists, questions, general preferences, or a broad dish family.
+- order for a specific named recipe requested for purchase, including a recipe with a
+  portion count even without a verb. Leave variants to the customer.
+- delegate when asked to get, bring or order a meal of your choice within stated food
+  preferences. For instance "bring me a mild vegan breakfast" delegates the choice,
+  while "show me mild breakfasts" is browse. A price alone never delegates a choice.
+Use meal=true for meals like dinner.
 The customer ALWAYS has a saved budget. Only set reset_filters=true when explicitly asked to clear all filters. "Within my budget" preserves active limits.
 Meal suggestions including breakfast, lunch and dinner are browse with meal=true, never ask
 for a budget. Only an amount with no meal or food preference, or a vague greeting/request, needs
@@ -309,7 +313,16 @@ async def interpret(history, cart, emit, quantity=1):
     raise MissingIntentError("Missing structured meal request")
 
 
+class CartEdit(BaseModel):
+    dish_id: str = Field(min_length=1, max_length=200)
+    expected_quantity: int = Field(gt=0, strict=True)
+    change: Literal[-1, 1, "remove"]
+    price: float = Field(ge=0, allow_inf_nan=False)
+
+
 class Turn(BaseModel):
+    cart_edit: CartEdit | None = None
+    review_cart: bool = False
     message: str = Field(min_length=1, max_length=2500)
     language: Literal["auto", "hinglish"] = "auto"
     select_dish: str | None = Field(default=None, min_length=1, max_length=200)
@@ -1044,6 +1057,41 @@ async def run(session, state, message, language="auto", usual=None, default_budg
         yield item
 
 
+async def cart_control(session, state, turn):
+    """Explicit controls cannot approve checkout or an over-budget edit."""
+    state.pending = None
+    state.offers.clear()
+    edit = turn.cart_edit
+    if edit:
+        quantity = 0 if edit.change == "remove" else edit.expected_quantity + edit.change
+        args = dict(dish_id=edit.dish_id, operation="set", quantity=quantity,
+                    expected_quantity=edit.expected_quantity, max_unit_price=edit.price,
+                    allergens=sorted(state.avoided))
+        for key, value in (("budget", state.budget), ("diet", state.requested_diet), ("max_eta", state.eta)):
+            if value is not None and quantity:
+                args[key] = value
+        yield event("tool", "add_to_cart")
+        result, failed = await invoke(session, "add_to_cart", args)
+        if failed:
+            message = result.get("message", "")
+            if "rupee budget" in message:
+                yield event("reply", "That change exceeds your budget. Your cart is unchanged. Ask Genie to review the new total.")
+            else:
+                yield event("reply", "I couldn’t make that change. Check the latest cart and try again.")
+            return
+        if not result["items"]:
+            state.quantity = 1
+            yield event("reply", "Your cart is empty.")
+            return
+    yield event("tool", "preview_order")
+    preview, failed = await invoke(session, "preview_order", {})
+    if failed:
+        yield event("reply", "I couldn’t preview this cart. Check that the items are still available.")
+        return
+    for item in checkout_preview(state, preview, turn.language):
+        yield item
+
+
 @router.post("/api/genie/chat")
 async def chat(turn: Turn, request: Request, auth: HTTPAuthorizationCredentials = Depends(bearer)):
     async def stream():
@@ -1060,7 +1108,9 @@ async def chat(turn: Turn, request: Request, auth: HTTPAuthorizationCredentials 
                             fn = getattr(request.app.state, "find_recent_orders", None)
                             return await run_in_threadpool(fn, request.state.user_id) if fn else []
                         profile = await run_in_threadpool(request.app.state.read_profile, request.state.user_id)
-                        if turn.select_dish is not None:
+                        if turn.cart_edit or turn.review_cart:
+                            flow = cart_control(session, state, turn)
+                        elif turn.select_dish is not None:
                             flow = select_offer(session, state, turn.select_dish, turn.language, profile["budget"])
                         else:
                             flow = run(session, state, turn.message, turn.language, usual, profile["budget"], profile["city"], orders)
