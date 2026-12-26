@@ -70,6 +70,7 @@ Only extract what the customer means. Never invent prices, limits, preferences o
 Understand typos, number words, time units, Indian English, Hindi and Hinglish. Normalize names
 to English singular catalogue terms. Keep counts, adjectives like spicy, and meal times out of query.
 Use query for dish or restaurant, cuisine for cuisine. A dish family (including biryani) is a query.
+Put dietary labels in diet, not query. Keep recipe ingredients such as paneer or egg in query.
 Use quantity for portions/people, budget for TOTAL rupees, max_eta in minutes, spicy means min_spice 4.
 Extract query, cuisine, budget, max_eta, diet, spice, and meal from the NEWEST message (plus an
 immediately preceding clarification if answering it); do not copy filters from earlier unrelated turns.
@@ -261,6 +262,16 @@ def normalize_intent_input(raw, previous_quantity=1):
 def normalize_food_terms(intent, message):
     query = " ".join(intent.query.strip(" ?!.,").split())
     cuisine = " ".join(intent.cuisine.strip(" ?!.,").split())
+    # Some providers repeat the diet in the structured dish name. Match the
+    # recipe against the menu and enforce the label through MCP instead.
+    words = query.casefold().split()
+    diet = intent.diet
+    if words and "non" not in words:
+        for index in (0, -1):
+            if words and words[index] in {"veg", "vegetarian", "jain"}:
+                label = words.pop(index)
+                diet = "jain" if "jain" in (label, diet) else "veg"
+                query = " ".join(words)
     q_key = query.casefold()
     c_key = cuisine.casefold()
     if c_key in CUISINE_SYNONYMS:
@@ -284,7 +295,7 @@ def normalize_food_terms(intent, message):
         q_key = ""
     if c_key and c_key == q_key and c_key not in KNOWN_CUISINES:
         cuisine = ""
-    updates = {"query": query, "cuisine": cuisine}
+    updates = {"query": query, "cuisine": cuisine, "diet": diet}
     if intent.action == "order" and not query:
         updates["action"] = "browse"
     if intent.action == "clarify" and not intent.question.strip() and intent.budget is None and not intent.meal:

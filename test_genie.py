@@ -127,6 +127,31 @@ class GenieTests(unittest.IsolatedAsyncioTestCase):
     async def model_portions(self, query):
         return await self.send("Order biryani for two", "browse", query=query, quantity=2)
 
+    async def test_diet_label_is_a_filter_not_part_of_the_recipe(self):
+        self.menu = [dish("Veg Dum Biryani (Large)", "v", 228),
+                     dish("Paneer Biryani (Special)", "p", 240),
+                     dish("Lemon Rice", "l", 120), dish("Veg Biryani", "x", 260)]
+        for query in ("vegetarian biryani", "Veg Biryani", "biryani vegetarian"):
+            with self.subTest(query=query):
+                result = await self.send("Show me vegetarian biryani options for two under 500 rupees.",
+                                         "browse", query=query, quantity=2, budget=500)
+                self.assertEqual(self.calls[-1], ("search_restaurants", {"diet": "veg"}))
+                self.assertEqual([d["dish_id"] for d in result["options"]], ["v", "p"])
+                self.assertNotIn("alternatives", result["reply"])
+                self.assertIn("2 portions", result["reply"])
+                self.assertFalse(self.cart["items"])
+
+    def test_diet_normalization_preserves_ingredients_and_stricter_filters(self):
+        for query, diet, recipe, expected in [
+            ("veg paneer biryani", "jain", "paneer biryani", "jain"),
+            ("Jain dosa", None, "dosa", "jain"),
+            ("egg biryani", None, "egg biryani", None),
+            ("non vegetarian biryani", None, "non vegetarian biryani", None),
+        ]:
+            intent = genie.Intent(action="browse", quantity=1, query=query, diet=diet)
+            result = genie.normalize_food_terms(intent, query)
+            self.assertEqual((result.query, result.diet), (recipe, expected))
+
     async def test_model_portions_stop_at_verified_choices(self):
         self.menu.append(dish("Paneer Biryani", "p", 228))
         result = await self.model_portions("biryani")
